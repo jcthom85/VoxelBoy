@@ -1,0 +1,3 @@
+[submodule "app/src/main/cpp/third_party/gearboy"]
+	path = app/src/main/cpp/third_party/gearboy
+	url = https://github.com/drhelius/gearboy.git

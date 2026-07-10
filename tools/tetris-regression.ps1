@@ -1,0 +1,105 @@
+param(
+    [string]$Device = "emulator-5554",
+    [string]$Prefix = "tetris-regression",
+    [switch]$SkipBuild,
+    [switch]$SkipInstall,
+    [string[]]$States = @()
+)
+
+$ErrorActionPreference = "Stop"
+
+$repo = Resolve-Path (Join-Path $PSScriptRoot "..")
+$stateRoot = Join-Path $repo "test-states\tetris"
+$captureRoot = Join-Path $repo "captures\regression"
+$remoteRoot = "/sdcard/Android/data/com.voxelboy/files"
+$remoteRomDir = "$remoteRoot/roms"
+$remoteStateDir = "$remoteRoot/states"
+$remoteState = "$remoteRoot/states/Tetris_W_V1.1_.state"
+$remoteCaptureDir = "$remoteRoot/captures"
+
+function Get-AdbPath {
+    $localProperties = Join-Path $repo "local.properties"
+    if (Test-Path $localProperties) {
+        $sdkLine = Get-Content $localProperties | Where-Object { $_ -like "sdk.dir=*" } | Select-Object -First 1
+        if ($sdkLine) {
+            $sdkDir = $sdkLine.Substring("sdk.dir=".Length).Replace("\:", ":").Replace("\\", "\")
+            $candidate = Join-Path $sdkDir "platform-tools\adb.exe"
+            if (Test-Path $candidate) { return $candidate }
+        }
+    }
+    return "adb"
+}
+
+function Save-Screenshot {
+    param([string]$Path)
+    cmd /c "`"$adb`" -s $Device exec-out screencap -p > `"$Path`""
+}
+
+function Pull-LatestCapture {
+    param([string]$Name)
+    $latest = (& $adb -s $Device shell "ls -t $remoteCaptureDir/*.json 2>/dev/null | grep -v -- '-profile.json' | head -n 1").Trim()
+    if (-not $latest) { throw "No scene capture was produced for $Name" }
+    & $adb -s $Device pull $latest (Join-Path $captureRoot "$Prefix-$Name.json") | Out-Null
+    $png = $latest -replace '\.json$', '.png'
+    & $adb -s $Device pull $png (Join-Path $captureRoot "$Prefix-$Name-raw.png") | Out-Null
+}
+
+Push-Location $repo
+try {
+    $adb = Get-AdbPath
+    if (-not $SkipBuild) {
+        & .\gradlew.bat assembleDebug --console=plain
+    }
+    & $adb -s $Device wait-for-device
+    if (-not $SkipInstall) {
+        & $adb -s $Device install -r "app/build/outputs/apk/debug/app-debug.apk"
+    }
+
+    New-Item -ItemType Directory -Force -Path $captureRoot | Out-Null
+    & $adb -s $Device shell mkdir -p $remoteRomDir $remoteStateDir $remoteCaptureDir
+    $rom = Get-ChildItem (Join-Path $repo "roms") -Recurse -File |
+        Where-Object { $_.Name -like "Tetris*" -and $_.Extension -in ".gb", ".gbc" } |
+        Select-Object -First 1
+    if (-not $rom) { throw "No Tetris ROM found under $repo\roms" }
+    & $adb -s $Device push $rom.FullName "$remoteRomDir/" | Out-Null
+
+    $stateFiles = Get-ChildItem $stateRoot -Filter *.state -File
+    if ($States.Count -gt 0) {
+        $stateFiles = $stateFiles | Where-Object { $_.BaseName -in $States }
+    }
+    if (-not $stateFiles) { throw "No matching states found under $stateRoot" }
+
+    & $adb -s $Device shell logcat -c
+    & $adb -s $Device shell am force-stop com.voxelboy
+    & $adb -s $Device shell am start -n com.voxelboy/.MainActivity --ez voxelboy.pauseEmulation true | Out-Null
+    Start-Sleep -Seconds 5
+
+    foreach ($state in $stateFiles) {
+        $name = $state.BaseName
+        & $adb -s $Device push $state.FullName $remoteState | Out-Null
+        & $adb -s $Device shell am start -n com.voxelboy/.MainActivity `
+            --ez voxelboy.pauseEmulation true `
+            --ez voxelboy.loadState true `
+            --ez voxelboy.stepFrame true `
+            --ez voxelboy.resetView true | Out-Null
+        Start-Sleep -Seconds 1
+        & $adb -s $Device shell am start -n com.voxelboy/.MainActivity `
+            --ez voxelboy.captureScene true `
+            --ei voxelboy.captureDelayMs 0 | Out-Null
+        Start-Sleep -Seconds 3
+        Save-Screenshot (Join-Path $captureRoot "$Prefix-$name-3d.png")
+        Pull-LatestCapture $name
+        Write-Host "Captured deterministic Tetris state: $name"
+    }
+
+    & $adb -s $Device shell am start -n com.voxelboy/.MainActivity --ez voxelboy.resumeEmulation true | Out-Null
+    $errors = (& $adb -s $Device shell logcat -d -t 1200 |
+        Select-String -Pattern "FATAL EXCEPTION|AndroidRuntime|VoxelBoyRenderer.*shader|EmulationRuntime.*failed")
+    if ($errors) {
+        $errors | Select-Object -First 30
+        throw "App errors were found in logcat"
+    }
+    Write-Host "Regression captures written to $captureRoot"
+} finally {
+    Pop-Location
+}

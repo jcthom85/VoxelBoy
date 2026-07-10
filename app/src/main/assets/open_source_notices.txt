@@ -1,0 +1,4 @@
+VoxelBoy includes Gearboy, licensed under GPLv3.
+
+Gearboy source and license are included under app/src/main/cpp/third_party/gearboy.
+VoxelBoy does not include ROMs, BIOS files, or copyrighted game assets.

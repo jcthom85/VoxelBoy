@@ -1,0 +1,25 @@
+.gradle/
+.idea/
+.cxx/
+build/
+app/build/
+local.properties
+*.apk
+*.ap_
+*.keystore
+*.jks
+
+# User-owned ROMs and emulator persistence
+roms/
+*.gb
+*.gbc
+*.sav
+*.srm
+*.state
+test-states/*
+!test-states/.gitignore
+
+# Local visual captures and authoring output
+captures/
+/*.png
+/*.json
