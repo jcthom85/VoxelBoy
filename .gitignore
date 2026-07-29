@@ -37,3 +37,7 @@ captures/
 # run on a fresh clone.
 !app/src/test/states/
 !app/src/test/states/**
+
+# Re-excluded after the negations above, which would otherwise pull the
+# harness's failure artifacts back in.
+app/src/test/goldens/**/*.actual.png

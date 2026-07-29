@@ -266,6 +266,52 @@ public class SceneModelTest {
     }
 
     @Test
+    public void heuristicHeightsSnapToDiscreteLevels() {
+        // A continuous height per tile made detailed artwork read as noise:
+        // neighbouring tiles of one surface each landed at their own height.
+        int[] data = new int[NativeEmulator.SCENE_INT_COUNT];
+        for (int y = 0; y < SceneModel.TILES_HIGH; y++) {
+            for (int x = 0; x < SceneModel.TILES_WIDE; x++) {
+                int shade = (x * 13 + y * 7) & 0xFF;
+                int color = 0xFF000000 | (shade << 16) | (shade << 8) | shade;
+                setTile(data, x, y, (x * 3 + y) & 0xFF, 0, color, 0);
+            }
+        }
+        SceneModel m = resolve(data, SceneProfile.NONE);
+
+        for (int y = 0; y < SceneModel.TILES_HIGH; y++) {
+            for (int x = 0; x < SceneModel.TILES_WIDE; x++) {
+                float h = m.heightAt(x, y);
+                boolean known = false;
+                for (float level : SceneModel.RELIEF_LEVELS) {
+                    if (Math.abs(level - h) < 1e-6f) {
+                        known = true;
+                    }
+                }
+                assertTrue("height " + h + " at " + x + "," + y + " is not a relief level", known);
+            }
+        }
+    }
+
+    @Test
+    public void reliefLevelRisesWithScore() {
+        assertEquals(0, SceneModel.reliefLevelFor(0f));
+        assertEquals(0, SceneModel.reliefLevelFor(0.30f));
+        assertEquals(1, SceneModel.reliefLevelFor(0.31f));
+        assertEquals(1, SceneModel.reliefLevelFor(0.70f));
+        assertEquals(2, SceneModel.reliefLevelFor(0.71f));
+        assertEquals(3, SceneModel.reliefLevelFor(2f));
+    }
+
+    @Test
+    public void reliefLevelsAscend() {
+        for (int i = 1; i < SceneModel.RELIEF_LEVELS.length; i++) {
+            assertTrue("levels must ascend",
+                    SceneModel.RELIEF_LEVELS[i] > SceneModel.RELIEF_LEVELS[i - 1]);
+        }
+    }
+
+    @Test
     public void heuristicHeightIsClamped() {
         int[] data = scene(0xB0);
         for (int y = 0; y < SceneModel.TILES_HIGH; y++) {

@@ -55,6 +55,12 @@ final class SceneModel {
     /** A tile within this of the profile's flat height counts as flat. */
     static final float FLAT_EPSILON = 0.003f;
     private static final float MAX_HEURISTIC_HEIGHT = 0.090f;
+    /**
+     * Discrete heights an unauthored tile can take. Tiles that belong to the
+     * same surface land on the same plane instead of each getting a slightly
+     * different height.
+     */
+    static final float[] RELIEF_LEVELS = {0.006f, 0.024f, 0.050f, 0.078f};
 
     // Heuristic heights must be stable over time or the scene visibly boils.
     // Two things used to make them flap frame to frame: a tile hovering either
@@ -381,18 +387,42 @@ final class SceneModel {
         height[i] = keyHeight[key];
     }
 
+    /**
+     * Scores how much relief a tile should have, then snaps it to a discrete
+     * level.
+     *
+     * <p>The score used to be the height directly, which made every tile land at
+     * its own slightly different value. On a detailed screen that reads as noise
+     * rather than structure: neighbouring tiles of one wall each sit at a
+     * different height, so nothing looks like a surface. Snapping to a few levels
+     * makes tiles that belong together share a plane.
+     */
     private float rawHeuristicHeight(RomProfile rom, int x, int y, int i, int key, boolean floor) {
         int color = avgArgb[i];
-        float value = floor ? 0.020f : 0.045f;
-        value += neighborContrast(x, y, color) * 0.045f;
-        value += Math.max(0f, 0.62f - luma(color)) * 0.025f;
+        float score = floor ? 0f : 0.45f;
+        score += neighborContrast(x, y, color) * 0.90f;
+        score += Math.max(0f, 0.62f - luma(color)) * 0.50f;
         if ((attr[i] & 0x80) != 0) {
-            value += 0.012f;
+            score += 0.20f;
         }
         if (rom.name.contains("Top-down") && !floor && histogram[key] <= 8) {
-            value += 0.022f;
+            score += 0.30f;
         }
-        return Math.min(MAX_HEURISTIC_HEIGHT, value + rom.depthBias * 0.065f);
+        score += rom.depthBias * 0.80f;
+        return RELIEF_LEVELS[reliefLevelFor(score)];
+    }
+
+    static int reliefLevelFor(float score) {
+        if (score <= 0.30f) {
+            return 0;
+        }
+        if (score <= 0.70f) {
+            return 1;
+        }
+        if (score <= 1.10f) {
+            return 2;
+        }
+        return 3;
     }
 
     /**
