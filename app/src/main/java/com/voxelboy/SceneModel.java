@@ -55,8 +55,19 @@ final class SceneModel {
     /** A tile within this of the profile's flat height counts as flat. */
     static final float FLAT_EPSILON = 0.003f;
     private static final float MAX_HEURISTIC_HEIGHT = 0.090f;
-    /** A tile appearing at least this often is treated as background floor. */
-    private static final int FLOOR_FREQUENCY = 28;
+
+    // Heuristic heights must be stable over time or the scene visibly boils.
+    // Two things used to make them flap frame to frame: a tile hovering either
+    // side of the floor-frequency threshold, and neighbour contrast shifting as
+    // nearby tiles animate.
+    /** Occurrences needed to become floor. */
+    private static final int FLOOR_ENTER = 28;
+    /** Occurrences below which floor status is given up again. Hysteresis. */
+    private static final int FLOOR_EXIT = 18;
+    /** Per-frame approach rate toward a new height; ~10 frames, about 170ms. */
+    private static final float HEIGHT_SMOOTHING = 0.25f;
+    /** Height changes smaller than this are ignored rather than chased. */
+    private static final float HEIGHT_DEAD_ZONE = 0.0015f;
 
     final int[] tileKey = new int[TILE_COUNT];
     final int[] rawTileId = new int[TILE_COUNT];
@@ -73,6 +84,14 @@ final class SceneModel {
     private final int[] histogram = new int[TileKey.KEY_SPACE];
     private final int[] touchedKeys = new int[TILE_COUNT];
     private int touchedCount;
+
+    // Per-key history, carried across frames so a given tile keeps a settled
+    // height instead of being recomputed from scratch every frame.
+    private final float[] keyHeight = new float[TileKey.KEY_SPACE];
+    private final boolean[] keyIsFloor = new boolean[TileKey.KEY_SPACE];
+    private final boolean[] keyKnown = new boolean[TileKey.KEY_SPACE];
+    private final int[] keyStamp = new int[TileKey.KEY_SPACE];
+    private int frameStamp;
 
     private int commonFloorKey;
     private int flatCount;
@@ -127,6 +146,7 @@ final class SceneModel {
         SceneProfile sceneProfile = profile == null ? SceneProfile.NONE : profile;
         RomProfile rom = romProfile == null ? RomProfile.GENERIC : romProfile;
 
+        frameStamp++;
         readTiles(sceneData);
         buildHistogram(sceneProfile);
         resolveTiles(sceneProfile, rom);
@@ -334,8 +354,7 @@ final class SceneModel {
      * against neighbours and inverse luma into a height.
      */
     private void heuristicHeight(SceneProfile profile, RomProfile rom, int x, int y, int i, int key) {
-        int color = avgArgb[i];
-        boolean floor = key == commonFloorKey || histogram[key] >= FLOOR_FREQUENCY;
+        boolean floor = floorStateFor(key);
         if (floor) {
             role[i] = ROLE_FLOOR;
             // An authored profile that says nothing about a tile means it is not
@@ -347,6 +366,23 @@ final class SceneModel {
             role[i] = ROLE_UNKNOWN;
         }
 
+        // Settle once per key per frame. Tiles sharing a key then share a height,
+        // and a key seen twenty times is not smoothed twenty times as fast.
+        if (keyStamp[key] != frameStamp) {
+            keyStamp[key] = frameStamp;
+            float target = rawHeuristicHeight(rom, x, y, i, key, floor);
+            if (!keyKnown[key]) {
+                keyKnown[key] = true;
+                keyHeight[key] = target;
+            } else if (Math.abs(target - keyHeight[key]) > HEIGHT_DEAD_ZONE) {
+                keyHeight[key] += (target - keyHeight[key]) * HEIGHT_SMOOTHING;
+            }
+        }
+        height[i] = keyHeight[key];
+    }
+
+    private float rawHeuristicHeight(RomProfile rom, int x, int y, int i, int key, boolean floor) {
+        int color = avgArgb[i];
         float value = floor ? 0.020f : 0.045f;
         value += neighborContrast(x, y, color) * 0.045f;
         value += Math.max(0f, 0.62f - luma(color)) * 0.025f;
@@ -356,7 +392,34 @@ final class SceneModel {
         if (rom.name.contains("Top-down") && !floor && histogram[key] <= 8) {
             value += 0.022f;
         }
-        height[i] = Math.min(MAX_HEURISTIC_HEIGHT, value + rom.depthBias * 0.065f);
+        return Math.min(MAX_HEURISTIC_HEIGHT, value + rom.depthBias * 0.065f);
+    }
+
+    /**
+     * Floor status with hysteresis. A tile sitting either side of a single
+     * threshold would otherwise change role, and therefore height, every frame.
+     */
+    private boolean floorStateFor(int key) {
+        if (key == commonFloorKey) {
+            keyIsFloor[key] = true;
+            return true;
+        }
+        int freq = histogram[key];
+        boolean floor = keyIsFloor[key] ? freq >= FLOOR_EXIT : freq >= FLOOR_ENTER;
+        keyIsFloor[key] = floor;
+        return floor;
+    }
+
+    /**
+     * Drops accumulated per-key history. Call when the ROM changes; carrying a
+     * previous game's settled heights into a new one would be wrong.
+     */
+    void resetHistory() {
+        Arrays.fill(keyKnown, false);
+        Arrays.fill(keyIsFloor, false);
+        Arrays.fill(keyHeight, 0f);
+        Arrays.fill(keyStamp, 0);
+        frameStamp = 0;
     }
 
     private boolean pixelDetailFor(SceneProfile profile, SceneProfile.Region region, int key, int i) {

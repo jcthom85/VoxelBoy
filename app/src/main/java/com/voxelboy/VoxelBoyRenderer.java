@@ -25,9 +25,13 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private static final int PIXEL_SAMPLE = 1;
     private static final int FRAME_TOP_VERTICES = (NativeEmulator.FRAME_WIDTH / PIXEL_SAMPLE)
             * (NativeEmulator.FRAME_HEIGHT / PIXEL_SAMPLE) * 6;
+    // Sprite pixels are boxes, not quads. Per 8x16 sprite the bound is 128 top
+    // quads plus at most 280 side quads (the opaque/clear edges in the grid),
+    // which is 2448 vertices; 20 per pixel gives 2560 with a little margin.
+    // addVertex drops anything past this rather than overflowing.
     private static final int MAX_VERTICES = FRAME_TOP_VERTICES
             + TILE_W * TILE_H * 18
-            + NativeEmulator.SCENE_SPRITE_COUNT * 128 * 18;
+            + NativeEmulator.SCENE_SPRITE_COUNT * 128 * 20;
     private static final int MAX_FLOATS = MAX_VERTICES * FLOATS_PER_VERTEX;
     private static final int PASS_FLOOR = 0;
     private static final int PASS_GEOMETRY = 1;
@@ -53,6 +57,21 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private final int[] sceneData = new int[NativeEmulator.SCENE_INT_COUNT];
     private final SceneModel model = new SceneModel();
     private final int[] verticesByTile = new int[256];
+
+    // Frame-to-frame sprite identity, so depth stays put while OAM is re-sorted.
+    private static final int SPRITE_MATCH_DISTANCE = 24;
+    private static final float SPRITE_SLOT_SEPARATION = 0.0006f;
+    private final int[] prevSpriteTile = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] prevSpriteX = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] prevSpriteY = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] prevSpriteSlot = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] currSpriteTile = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] currSpriteX = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] currSpriteY = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final int[] currSpriteSlot = new int[NativeEmulator.SCENE_SPRITE_COUNT];
+    private final boolean[] spriteSlotUsed = new boolean[NativeEmulator.SCENE_SPRITE_COUNT];
+    private int prevSpriteCount;
+    private int spriteCursor;
     private final float[][] passVertices = new float[PASS_COUNT][MAX_FLOATS];
     private final int[] passVertexCounts = new int[PASS_COUNT];
     private final FloatBuffer vertexBuffer = ByteBuffer
@@ -95,6 +114,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     void setSceneProfile(SceneProfile sceneProfile) {
         this.sceneProfile = sceneProfile == null ? SceneProfile.NONE : sceneProfile;
+        // Settled per-tile heights belong to the previous game.
+        model.resetHistory();
     }
 
     void setViewTransform(float offsetX, float offsetY, float yaw, float pitch) {
@@ -350,6 +371,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         boolean sprite16 = (lcdc & 0x04) != 0;
         int spriteHeight = sprite16 ? 16 : 8;
 
+        beginSpriteTracking();
         for (int i = 0; i < NativeEmulator.SCENE_SPRITE_COUNT; i++) {
             int offset = spriteStart + i * NativeEmulator.SCENE_SPRITE_INTS;
             int y = sceneData[offset];
@@ -357,10 +379,17 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
             if (x <= -8 || y <= -16 || x >= NativeEmulator.FRAME_WIDTH || y >= NativeEmulator.FRAME_HEIGHT) {
                 continue;
             }
+            int tile = sceneData[offset + 2];
+            // Games re-sort OAM constantly, so depth keyed on the OAM slot would
+            // make a character jitter in Z. Track the entity across frames and
+            // key depth on that instead.
+            int slot = spriteSlotFor(tile, x, y);
+
             float gx = x / 8f;
             float gy = y / 8f;
             float zBase = 0.035f;
-            float zHeight = sceneProfile.spriteHeight + profile.spriteLift * 0.08f;
+            float zTop = zBase + sceneProfile.spriteHeight + profile.spriteLift * 0.08f
+                    + slot * SPRITE_SLOT_SEPARATION;
             float size = 1f / 8f;
 
             for (int py = 0; py < spriteHeight; py++) {
@@ -369,11 +398,84 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     if (color == 0) { // transparent
                         continue;
                     }
-                    addTopSurface(gx + px / 8f, gy + py / 8f, size, size, zBase + zHeight, color, 1.20f);
+                    // Side faces only where the sprite actually ends. Emitting
+                    // them between adjacent opaque pixels would be invisible
+                    // geometry that z-fights with its neighbour.
+                    boolean back = isSpritePixelClear(offset, px, py - 1, spriteHeight);
+                    boolean front = isSpritePixelClear(offset, px, py + 1, spriteHeight);
+                    boolean left = isSpritePixelClear(offset, px - 1, py, spriteHeight);
+                    boolean right = isSpritePixelClear(offset, px + 1, py, spriteHeight);
+                    addBoxGeometry(gx + px / 8f, gy + py / 8f, size, size, zBase, zTop, color,
+                            1.20f,
+                            front ? 0.60f : 0f,
+                            right ? 0.78f : 0f,
+                            back ? 0.52f : 0f,
+                            left ? 0.66f : 0f);
                 }
             }
             spriteCount++;
         }
+        endSpriteTracking();
+    }
+
+    private boolean isSpritePixelClear(int offset, int px, int py, int spriteHeight) {
+        if (px < 0 || px > 7 || py < 0 || py >= spriteHeight) {
+            return true;
+        }
+        return sceneData[offset + 4 + py * 8 + px] == 0;
+    }
+
+    private void beginSpriteTracking() {
+        Arrays.fill(spriteSlotUsed, false);
+        spriteCursor = 0;
+    }
+
+    /**
+     * Assigns a stable slot to a logical sprite. A sprite is considered the same
+     * entity as one from the previous frame when it uses the same tile and has
+     * not moved far.
+     */
+    private int spriteSlotFor(int tile, int x, int y) {
+        int best = -1;
+        int bestDistance = SPRITE_MATCH_DISTANCE + 1;
+        for (int i = 0; i < prevSpriteCount; i++) {
+            if (prevSpriteTile[i] != tile || spriteSlotUsed[prevSpriteSlot[i]]) {
+                continue;
+            }
+            int distance = Math.abs(prevSpriteX[i] - x) + Math.abs(prevSpriteY[i] - y);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = prevSpriteSlot[i];
+            }
+        }
+        if (best < 0) {
+            for (int slot = 0; slot < spriteSlotUsed.length; slot++) {
+                if (!spriteSlotUsed[slot]) {
+                    best = slot;
+                    break;
+                }
+            }
+        }
+        if (best < 0) {
+            best = 0;
+        }
+        spriteSlotUsed[best] = true;
+        if (spriteCursor < currSpriteTile.length) {
+            currSpriteTile[spriteCursor] = tile;
+            currSpriteX[spriteCursor] = x;
+            currSpriteY[spriteCursor] = y;
+            currSpriteSlot[spriteCursor] = best;
+            spriteCursor++;
+        }
+        return best;
+    }
+
+    private void endSpriteTracking() {
+        System.arraycopy(currSpriteTile, 0, prevSpriteTile, 0, spriteCursor);
+        System.arraycopy(currSpriteX, 0, prevSpriteX, 0, spriteCursor);
+        System.arraycopy(currSpriteY, 0, prevSpriteY, 0, spriteCursor);
+        System.arraycopy(currSpriteSlot, 0, prevSpriteSlot, 0, spriteCursor);
+        prevSpriteCount = spriteCursor;
     }
 
     private void addDetailedTopSurfaces(int tileStart) {
@@ -1915,14 +2017,14 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void configureDepthForPass(int pass) {
-        if (pass == PASS_INK || pass == PASS_SPRITES) {
-            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
-            GLES20.glDepthMask(false);
-        } else {
-            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
-            GLES20.glDepthMask(true);
-            GLES20.glDepthFunc(GLES20.GL_LEQUAL);
-        }
+        // Sprites used to run with depth test and depth write both off, which is
+        // why they floated over everything regardless of what was in front.
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDepthFunc(GLES20.GL_LEQUAL);
+        // Ink is per-pixel detail sitting just above the tile it decorates. It
+        // must be occluded by geometry, but must not write depth or it would
+        // occlude sprites standing on the same tile.
+        GLES20.glDepthMask(pass != PASS_INK);
     }
 
     private static int alpha(int argb) {
