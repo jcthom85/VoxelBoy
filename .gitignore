@@ -33,3 +33,7 @@ captures/
 !app/src/test/roms/**
 !app/src/test/goldens/
 !app/src/test/goldens/**
+# Save states the render regression restores. Without these the harness cannot
+# run on a fresh clone.
+!app/src/test/states/
+!app/src/test/states/**

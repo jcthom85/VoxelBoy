@@ -192,6 +192,30 @@ everything `nativeFillSceneData` has to read, including mid-frame register write
 Re-record goldens **only** when a change is intentional, and eyeball the PNGs afterwards — a golden
 that captures a failing screen makes the gate meaningless.
 
+### 3D render regression
+
+```powershell
+.\tools\render-regression.ps1
+```
+
+The accuracy gate above only checks the emulator's 160x144 framebuffer, so it would pass even if the
+voxel renderer drew nothing. This drives the rendered scene instead and compares a full screenshot
+against `app/src/test/goldens/render/`.
+
+It is deterministic by construction rather than by waiting: emulation is paused, a committed save
+state from `app/src/test/states/` is restored, a fixed number of frames is stepped, and the camera is
+reset before capture. Verified byte-identical across repeated runs, against roughly 1300 pixels of
+variance when simply launching the app twice and screenshotting.
+
+```powershell
+.\tools\render-regression.ps1 -Repeat 3        # prove determinism
+.\tools\render-regression.ps1 -UpdateGoldens   # re-record after an intended change
+.\tools\render-regression.ps1 -RecordStates    # regenerate the save states
+```
+
+Goldens here are expected to change whenever the renderer changes on purpose. The point is that an
+*unintended* change cannot pass unnoticed.
+
 ## Deterministic Tetris Regression
 
 Save the emulator's current Tetris position as a named local test state:
