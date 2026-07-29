@@ -41,6 +41,7 @@ final class SceneCaptureWriter {
         root.put("romProfile", romProfile == null ? JSONObject.NULL : romProfile.name);
         root.put("sceneProfile", sceneProfileJson(sceneProfile));
         root.put("header", headerJson(sceneData));
+        root.put("scanlineBands", scanlineBandsJson(sceneData));
         root.put("tiles", tilesJson(sceneData, sceneProfile));
         root.put("sprites", spritesJson(sceneData));
 
@@ -141,6 +142,57 @@ final class SceneCaptureWriter {
         return object;
     }
 
+    /**
+     * Per-scanline registers collapsed into runs of identical values. Emitting
+     * all 144 rows would be mostly repetition; the run boundaries are the
+     * interesting part, because they are exactly where a game splits the screen
+     * into bands (status bar, parallax layer, raster effect).
+     */
+    private static JSONArray scanlineBandsJson(int[] data) throws Exception {
+        JSONArray bands = new JSONArray();
+        int base = NativeEmulator.SCENE_LINE_OFFSET;
+        int stride = NativeEmulator.SCENE_LINE_INTS;
+        int runStart = 0;
+        for (int line = 1; line <= NativeEmulator.SCENE_LINE_COUNT; line++) {
+            boolean same = line < NativeEmulator.SCENE_LINE_COUNT;
+            if (same) {
+                for (int i = 0; i < stride; i++) {
+                    // The window line counter advances every windowed scanline,
+                    // so it must not split a band on its own.
+                    if (i == NativeEmulator.LINE_WINDOW_LINE) {
+                        continue;
+                    }
+                    if (data[base + line * stride + i] != data[base + runStart * stride + i]) {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            if (same) {
+                continue;
+            }
+            int o = base + runStart * stride;
+            JSONObject band = new JSONObject();
+            band.put("firstLine", runStart);
+            band.put("lastLine", line - 1);
+            band.put("lcdc", hexByte(data[o + NativeEmulator.LINE_LCDC]));
+            band.put("scx", data[o + NativeEmulator.LINE_SCX] & 0xFF);
+            band.put("scy", data[o + NativeEmulator.LINE_SCY] & 0xFF);
+            band.put("wx", data[o + NativeEmulator.LINE_WX] & 0xFF);
+            band.put("wy", data[o + NativeEmulator.LINE_WY] & 0xFF);
+            band.put("bgp", hexByte(data[o + NativeEmulator.LINE_BGP]));
+            band.put("obp0", hexByte(data[o + NativeEmulator.LINE_OBP0]));
+            band.put("obp1", hexByte(data[o + NativeEmulator.LINE_OBP1]));
+            band.put("windowLineAtStart", data[o + NativeEmulator.LINE_WINDOW_LINE] & 0xFF);
+            band.put("windowLineAtEnd",
+                    data[base + (line - 1) * stride + NativeEmulator.LINE_WINDOW_LINE] & 0xFF);
+            band.put("windowEnabled", (data[o + NativeEmulator.LINE_LCDC] & 0x20) != 0);
+            bands.put(band);
+            runStart = line;
+        }
+        return bands;
+    }
+
     private static JSONArray tilesJson(int[] data, SceneProfile profile) throws Exception {
         JSONArray tiles = new JSONArray();
         int offset = NativeEmulator.SCENE_HEADER_INTS;
@@ -156,6 +208,9 @@ final class SceneCaptureWriter {
                 tile.put("mapCol", data[offset + 2]);
                 tile.put("mapRow", data[offset + 3]);
                 tile.put("avgArgb", argb(data[offset + 4]));
+                int flags = data[offset + 5];
+                tile.put("layer", (flags & NativeEmulator.TILE_FLAG_WINDOW) != 0 ? "window" : "bg");
+                tile.put("bgEnabled", (flags & NativeEmulator.TILE_FLAG_BG_ENABLED) != 0);
                 tile.put("region", info.region);
                 tile.put("model", info.model);
                 tile.put("height", info.height);

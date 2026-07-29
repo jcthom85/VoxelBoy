@@ -16,12 +16,36 @@ constexpr int kPixelCount = kFrameWidth * kFrameHeight;
 constexpr int kSceneHeaderInts = 13;
 constexpr int kSceneTilesWide = 20;
 constexpr int kSceneTilesHigh = 18;
-constexpr int kSceneTileInts = 5;
+constexpr int kSceneTileInts = 6;
+
+// Bits in a tile's flags int (index 5).
+constexpr int kTileFlagWindow = 1 << 0;   // resolved from the window map, not BG
+constexpr int kTileFlagBgEnabled = 1 << 1;// LCDC.0 - on DMG, clear means BG/window are blank
 constexpr int kSceneSpriteCount = 40;
 constexpr int kSceneSpriteInts = 132;
-constexpr int kSceneIntCount = kSceneHeaderInts
+
+// Per-scanline register snapshot. Games change LCDC/SCX/SCY/WX/WY mid-frame far
+// too often for a single end-of-frame sample to describe the screen: status
+// bars, raster splits and parallax all depend on it.
+constexpr int kSceneLineCount = 144;
+constexpr int kSceneLineInts = 9;  // LCDC, SCX, SCY, WX, WY, BGP, OBP0, OBP1, windowLine
+constexpr int kSceneLineOffset = kSceneHeaderInts
         + (kSceneTilesWide * kSceneTilesHigh * kSceneTileInts)
         + (kSceneSpriteCount * kSceneSpriteInts);
+constexpr int kSceneIntCount = kSceneLineOffset + (kSceneLineCount * kSceneLineInts);
+
+// Indices into a line's register snapshot.
+enum {
+    kLineLcdc = 0,
+    kLineScx,
+    kLineScy,
+    kLineWx,
+    kLineWy,
+    kLineBgp,
+    kLineObp0,
+    kLineObp1,
+    kLineWindowLine,
+};
 
 constexpr int kSampleRate = 44100;
 // Interleaved stereo shorts, drained by nativeStepFrame. One frame at 59.73 Hz
@@ -39,6 +63,10 @@ struct Emulator {
     GB_gameboy_t* gb = nullptr;
     std::vector<uint32_t> frameArgb;
     std::vector<jint> sceneInts;
+    // Registers as they stood at the start of each visible scanline, captured
+    // live because they are gone by the time the frame ends.
+    uint8_t lineRegs[kSceneLineCount][kSceneLineInts] = {};
+    int windowLineCounter = 0;
     std::vector<int16_t> audio;
     size_t audioCount = 0;
     std::vector<uint8_t> bootRomDmg;
@@ -80,6 +108,46 @@ void audioCallback(GB_gameboy_t* gb, GB_sample_t* sample) {
     emulator->audio[emulator->audioCount++] = sample->right;
 }
 
+// Fires at the start of every line, before it is drawn, so these are the
+// register values that line is actually fetched with.
+void lcdLineCallback(GB_gameboy_t* gb, uint8_t line) {
+    Emulator* emulator = emulatorFor(gb);
+    if (emulator == nullptr) {
+        return;
+    }
+    if (line == 0) {
+        emulator->windowLineCounter = 0;
+    }
+    if (line >= kSceneLineCount) {
+        return;
+    }
+    const uint8_t* io = static_cast<const uint8_t*>(
+            GB_get_direct_access(gb, GB_DIRECT_ACCESS_IO, nullptr, nullptr));
+    if (io == nullptr) {
+        return;
+    }
+    uint8_t* regs = emulator->lineRegs[line];
+    regs[kLineLcdc] = io[GB_IO_LCDC];
+    regs[kLineScx] = io[GB_IO_SCX];
+    regs[kLineScy] = io[GB_IO_SCY];
+    regs[kLineWx] = io[GB_IO_WX];
+    regs[kLineWy] = io[GB_IO_WY];
+    regs[kLineBgp] = io[GB_IO_BGP];
+    regs[kLineObp0] = io[GB_IO_OBP0];
+    regs[kLineObp1] = io[GB_IO_OBP1];
+
+    // The window has its own line counter that only advances on lines where the
+    // window is actually shown, which is why "screenY - WY" is wrong whenever a
+    // game toggles the window mid-frame.
+    bool windowShown = (regs[kLineLcdc] & 0x20) != 0
+            && line >= regs[kLineWy]
+            && regs[kLineWx] <= 166;
+    regs[kLineWindowLine] = static_cast<uint8_t>(emulator->windowLineCounter);
+    if (windowShown) {
+        emulator->windowLineCounter++;
+    }
+}
+
 void bootRomCallback(GB_gameboy_t* gb, GB_boot_rom_t type) {
     Emulator* emulator = emulatorFor(gb);
     if (emulator == nullptr) {
@@ -115,6 +183,7 @@ Emulator::Emulator()
     GB_init(gb, GB_MODEL_CGB_E);
     GB_set_user_data(gb, this);
     GB_set_boot_rom_load_callback(gb, bootRomCallback);
+    GB_set_lcd_line_callback(gb, lcdLineCallback);
     GB_set_rgb_encode_callback(gb, rgbEncode);
     GB_set_pixels_output(gb, frameArgb.data());
     GB_apu_set_sample_callback(gb, audioCallback);
@@ -258,6 +327,8 @@ Java_com_voxelboy_NativeEmulator_nativeLoadRom(JNIEnv* env, jclass, jlong handle
 
     emulator->frameCounter = 0;
     emulator->audioCount = 0;
+    emulator->windowLineCounter = 0;
+    std::memset(emulator->lineRegs, 0, sizeof(emulator->lineRegs));
     emulator->buttons = -1;
     applyButtons(*emulator, 0);
     return JNI_TRUE;
@@ -358,29 +429,38 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
     out[11] = kSceneTilesHigh;
     out[12] = static_cast<jint>(emulator->frameCounter);
 
-    bool windowEnabled = (lcdc & 0x20) != 0;
-    int winMapBase = (lcdc & 0x40) != 0 ? 0x9C00 : 0x9800;
-
     int offset = kSceneHeaderInts;
     for (int ty = 0; ty < kSceneTilesHigh; ++ty) {
+        // Resolve each tile row with the registers that were live on the
+        // scanline where the row begins, not one sample for the whole frame.
+        const uint8_t* rowRegs = emulator->lineRegs[ty * 8];
+        uint8_t rowLcdc = rowRegs[kLineLcdc];
+        uint8_t rowScx = rowRegs[kLineScx];
+        uint8_t rowScy = rowRegs[kLineScy];
+        uint8_t rowWx = rowRegs[kLineWx];
+        int rowBgMapBase = (rowLcdc & 0x08) != 0 ? 0x9C00 : 0x9800;
+        int rowWinMapBase = (rowLcdc & 0x40) != 0 ? 0x9C00 : 0x9800;
+        bool rowWindowEnabled = (rowLcdc & 0x20) != 0 && rowWx <= 166;
+        int windowRow = rowRegs[kLineWindowLine] >> 3;
+
         for (int tx = 0; tx < kSceneTilesWide; ++tx) {
             int screenX = tx * 8;
             int screenY = ty * 8;
-            bool isWindow = windowEnabled && (screenY >= wy) && (screenX >= wx - 7);
+            bool isWindow = rowWindowEnabled && (screenX >= rowWx - 7);
 
             int mapCol = 0;
             int mapRow = 0;
             int mapAddr = 0;
             if (isWindow) {
-                mapCol = (screenX - (wx - 7)) >> 3;
-                mapRow = (screenY - wy) >> 3;
-                mapAddr = winMapBase + mapRow * 32 + mapCol;
+                mapCol = (screenX - (rowWx - 7)) >> 3;
+                mapRow = windowRow;
+                mapAddr = rowWinMapBase + ((mapRow & 0x1F) * 32) + (mapCol & 0x1F);
             } else {
-                int bgX = (static_cast<int>(scx) + screenX) & 0xFF;
-                int bgY = (static_cast<int>(scy) + screenY) & 0xFF;
+                int bgX = (static_cast<int>(rowScx) + screenX) & 0xFF;
+                int bgY = (static_cast<int>(rowScy) + screenY) & 0xFF;
                 mapCol = bgX >> 3;
                 mapRow = bgY >> 3;
-                mapAddr = bgMapBase + mapRow * 32 + mapCol;
+                mapAddr = rowBgMapBase + mapRow * 32 + mapCol;
             }
 
             int mapOffset = mapAddr - 0x8000;
@@ -392,6 +472,8 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
             out[offset++] = mapCol;
             out[offset++] = mapRow;
             out[offset++] = static_cast<jint>(averageTileArgb(*emulator, tx, ty));
+            out[offset++] = (isWindow ? kTileFlagWindow : 0)
+                    | ((rowLcdc & 0x01) != 0 ? kTileFlagBgEnabled : 0);
         }
     }
 
@@ -457,6 +539,15 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
                     out[offset++] = static_cast<jint>(dmgShadeArgb(dmgPalette, shade));
                 }
             }
+        }
+    }
+
+    // Per-scanline register table, appended after the sprite block so the
+    // existing header/tile/sprite offsets are untouched.
+    offset = kSceneLineOffset;
+    for (int line = 0; line < kSceneLineCount; ++line) {
+        for (int i = 0; i < kSceneLineInts; ++i) {
+            out[offset++] = emulator->lineRegs[line][i];
         }
     }
 
