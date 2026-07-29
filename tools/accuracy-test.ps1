@@ -33,30 +33,33 @@ $goldenRoot = Join-Path $repo "app\src\test\goldens"
 $baselinePath = Join-Path $repo "app\src\test\accuracy-baseline.json"
 $remoteCaptureDir = "/sdcard/Android/data/com.voxelboy/files/captures"
 $pkg = "com.voxelboy"
+# Consecutive identical captures required before the screen counts as settled.
+$STABLE_REPEATS_REQUIRED = 2
 
-# WaitSeconds must comfortably exceed the time the ROM needs to finish and
-# settle. cpu_instrs runs 11 subtests and is by far the slowest.
+# MinSeconds is the earliest a result could be on screen; after that the
+# harness polls until two consecutive captures are identical, so a slow host
+# just takes longer rather than capturing the boot logo. MaxSeconds bounds it.
 $suite = @(
     # CPU / timing correctness.
-    @{ Name = "cpu_instrs";    Rom = "blargg\cpu_instrs.gb";    WaitSeconds = 60 },
-    @{ Name = "instr_timing";  Rom = "blargg\instr_timing.gb";  WaitSeconds = 20 },
-    @{ Name = "mem_timing";    Rom = "blargg\mem_timing.gb";    WaitSeconds = 25 },
-    @{ Name = "mem_timing_2";  Rom = "blargg\mem_timing_2.gb";  WaitSeconds = 25 },
-    @{ Name = "halt_bug";      Rom = "blargg\halt_bug.gb";      WaitSeconds = 20 },
+    @{ Name = "cpu_instrs";    Rom = "blargg\cpu_instrs.gb";    MinSeconds = 40; MaxSeconds = 240 },
+    @{ Name = "instr_timing";  Rom = "blargg\instr_timing.gb";  MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "mem_timing";    Rom = "blargg\mem_timing.gb";    MinSeconds = 10; MaxSeconds = 90 },
+    @{ Name = "mem_timing_2";  Rom = "blargg\mem_timing_2.gb";  MinSeconds = 10; MaxSeconds = 90 },
+    @{ Name = "halt_bug";      Rom = "blargg\halt_bug.gb";      MinSeconds = 8;  MaxSeconds = 90 },
 
     # PPU rendering: background, window and objects together. These double as
     # the fixtures for scene-extraction work, since they exercise everything
     # nativeFillSceneData has to read.
-    @{ Name = "dmg_acid2";     Rom = "acid2\dmg-acid2.gb";      WaitSeconds = 12 },
-    @{ Name = "cgb_acid2";     Rom = "acid2\cgb-acid2.gbc";     WaitSeconds = 12 },
+    @{ Name = "dmg_acid2";     Rom = "acid2\dmg-acid2.gb";      MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "cgb_acid2";     Rom = "acid2\cgb-acid2.gbc";     MinSeconds = 8;  MaxSeconds = 90 },
 
     # Mid-frame register writes - the reason scene extraction needs per-scanline
     # register capture rather than one sample per frame.
-    @{ Name = "m3_window_timing";  Rom = "mealybug\m3_window_timing.gb";  WaitSeconds = 12 },
-    @{ Name = "m3_wx_4_change";    Rom = "mealybug\m3_wx_4_change.gb";    WaitSeconds = 12 },
-    @{ Name = "m3_scy_change";     Rom = "mealybug\m3_scy_change.gb";     WaitSeconds = 12 },
-    @{ Name = "m3_bgp_change";     Rom = "mealybug\m3_bgp_change.gb";     WaitSeconds = 12 },
-    @{ Name = "m3_lcdc_win_en_change_multiple"; Rom = "mealybug\m3_lcdc_win_en_change_multiple.gb"; WaitSeconds = 12 }
+    @{ Name = "m3_window_timing";  Rom = "mealybug\m3_window_timing.gb";  MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "m3_wx_4_change";    Rom = "mealybug\m3_wx_4_change.gb";    MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "m3_scy_change";     Rom = "mealybug\m3_scy_change.gb";     MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "m3_bgp_change";     Rom = "mealybug\m3_bgp_change.gb";     MinSeconds = 8;  MaxSeconds = 90 },
+    @{ Name = "m3_lcdc_win_en_change_multiple"; Rom = "mealybug\m3_lcdc_win_en_change_multiple.gb"; MinSeconds = 8;  MaxSeconds = 90 }
 )
 
 if ($Tests.Count -gt 0) {
@@ -150,25 +153,49 @@ try {
         Write-Host "=== $name ===" -ForegroundColor Cyan
 
         Invoke-Adb $adb -s $Device shell am force-stop $pkg | Out-Null
-        Invoke-Adb $adb -s $Device shell rm -rf $remoteCaptureDir | Out-Null
         Set-SingleRom $adb $Device $localRom $remoteName
 
         Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" | Out-Null
-        Write-Host "  running for $($test.WaitSeconds)s..."
-        Start-Sleep -Seconds $test.WaitSeconds
-
-        Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" --ez voxelboy.captureScene true | Out-Null
-        Start-Sleep -Seconds 4
+        Write-Host "  warming up for $($test.MinSeconds)s..."
+        Start-Sleep -Seconds $test.MinSeconds
 
         $actual = Join-Path $scratch "$name.png"
-        if (Test-Path $actual) { Remove-Item $actual -Force }
-        if (-not (Get-LatestCapturePng $adb $Device $actual)) {
-            Write-Host "  ERROR: no capture produced (did the ROM load?)" -ForegroundColor Red
-            $results += @{ Name = $name; Status = "error"; Sha = "" }
-            continue
+        $sha = ""
+        $previousSha = ""
+        $stableRepeats = 0
+        $settled = $false
+        $waited = $test.MinSeconds
+        $pollSeconds = 6
+        while ($waited -lt $test.MaxSeconds) {
+            Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" --ez voxelboy.captureScene true | Out-Null
+            Start-Sleep -Seconds $pollSeconds
+            $waited += $pollSeconds
+
+            if (Test-Path $actual) { Remove-Item $actual -Force }
+            if (-not (Get-LatestCapturePng $adb $Device $actual)) {
+                Write-Host "  no capture yet at ${waited}s, retrying..."
+                continue
+            }
+            $sha = (Get-FileHash $actual -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($sha -eq $previousSha) {
+                $stableRepeats++
+                if ($stableRepeats -ge $STABLE_REPEATS_REQUIRED) {
+                    $settled = $true
+                    break
+                }
+            }
+            else {
+                $stableRepeats = 0
+                Write-Host "  still changing at ${waited}s, waiting for the screen to settle..."
+            }
+            $previousSha = $sha
         }
 
-        $sha = (Get-FileHash $actual -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (-not $settled) {
+            Write-Host "  ERROR: screen never settled within $($test.MaxSeconds)s" -ForegroundColor Red
+            $results += @{ Name = $name; Status = "error"; Sha = $sha }
+            continue
+        }
         $golden = Join-Path $goldenRoot "$name.png"
 
         if ($UpdateGoldens) {

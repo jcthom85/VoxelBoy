@@ -99,15 +99,6 @@ public final class MainActivity extends Activity {
             setDevMode(!devMode);
         }
     };
-    private final Runnable renderTicker = new Runnable() {
-        @Override
-        public void run() {
-            if (glView != null) {
-                glView.requestRender();
-            }
-            handler.postDelayed(this, 16);
-        }
-    };
     private final Runnable hideLoadingOverlayRunnable = new Runnable() {
         @Override
         public void run() {
@@ -160,9 +151,13 @@ public final class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         glView = new GLSurfaceView(this);
-        glView.setEGLContextClientVersion(2);
+        glView.setEGLContextClientVersion(3);
+        renderer.setShaderSources(readAssetText("shaders/scene.vert"),
+                readAssetText("shaders/scene.frag"));
         glView.setRenderer(renderer);
-        glView.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        // Driven by vsync rather than a 16ms handler post. The renderer consumes
+        // completed emulator snapshots, so the two run independently.
+        glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
         installSceneTouchControls();
         screenShell.addView(glView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -248,7 +243,6 @@ public final class MainActivity extends Activity {
             loadFirstTestRom();
             handleCommandIntent(getIntent(), true);
         }
-        handler.post(renderTicker);
         handler.postDelayed(debugTicker, 1000);
     }
 
@@ -1341,6 +1335,11 @@ public final class MainActivity extends Activity {
             }
             return output.toByteArray();
         }
+    }
+
+    private String readAssetText(String path) {
+        byte[] bytes = readAsset(path);
+        return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
     }
 
     private byte[] readAsset(String path) {

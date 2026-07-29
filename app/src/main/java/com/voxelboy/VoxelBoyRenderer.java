@@ -1,6 +1,7 @@
 package com.voxelboy;
 
 import android.opengl.GLES20;
+import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
 import android.util.Log;
@@ -80,6 +81,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
             .asFloatBuffer();
 
     private int program;
+    private int vao;
+    private int vbo;
+    private String vertexShaderSource;
+    private String fragmentShaderSource;
     private int aPosition;
     private int aColor;
     private int aNormal;
@@ -106,6 +111,12 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     VoxelBoyRenderer(EmulationRuntime runtime) {
         this.runtime = runtime;
+    }
+
+    /** Shader sources are read from assets by the activity; the GL thread has no Context. */
+    void setShaderSources(String vertex, String fragment) {
+        this.vertexShaderSource = vertex;
+        this.fragmentShaderSource = fragment;
     }
 
     void setProfile(RomProfile profile) {
@@ -164,12 +175,13 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         GLES20.glDepthFunc(GLES20.GL_LEQUAL);
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-        program = createProgram();
+        program = createProgram(vertexShaderSource, fragmentShaderSource);
         aPosition = GLES20.glGetAttribLocation(program, "aPosition");
         aColor = GLES20.glGetAttribLocation(program, "aColor");
         aNormal = GLES20.glGetAttribLocation(program, "aNormal");
         uMvp = GLES20.glGetUniformLocation(program, "uMvp");
         uModel = GLES20.glGetUniformLocation(program, "uModel");
+        createVertexBuffer();
     }
 
     @Override
@@ -1988,30 +2000,30 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         updateMvpMatrix();
         GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0);
         GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0);
+
+        GLES30.glBindVertexArray(vao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
         for (int pass = 0; pass < PASS_COUNT; pass++) {
             int count = passVertexCounts[pass];
             if (count <= 0) {
                 continue;
             }
             configureDepthForPass(pass);
+
+            int floats = count * FLOATS_PER_VERTEX;
             vertexBuffer.clear();
-            vertexBuffer.put(passVertices[pass], 0, count * FLOATS_PER_VERTEX);
+            vertexBuffer.put(passVertices[pass], 0, floats);
             vertexBuffer.position(0);
+            // Reallocating rather than updating in place lets the driver hand
+            // back fresh storage instead of stalling on the in-flight draw.
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, floats * 4, vertexBuffer,
+                    GLES30.GL_STREAM_DRAW);
 
-            vertexBuffer.position(0);
-            GLES20.glVertexAttribPointer(aPosition, 3, GLES20.GL_FLOAT, false, FLOATS_PER_VERTEX * 4, vertexBuffer);
-            GLES20.glEnableVertexAttribArray(aPosition);
-
-            vertexBuffer.position(3);
-            GLES20.glVertexAttribPointer(aColor, 4, GLES20.GL_FLOAT, false, FLOATS_PER_VERTEX * 4, vertexBuffer);
-            GLES20.glEnableVertexAttribArray(aColor);
-
-            vertexBuffer.position(7);
-            GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, FLOATS_PER_VERTEX * 4, vertexBuffer);
-            GLES20.glEnableVertexAttribArray(aNormal);
-
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, count);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, count);
         }
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+
         GLES20.glDepthMask(true);
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
     }
@@ -2063,36 +2075,37 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
 
-    private static int createProgram() {
-        int vertex = compile(GLES20.GL_VERTEX_SHADER,
-                "attribute vec3 aPosition;\n" +
-                "attribute vec4 aColor;\n" +
-                "attribute vec3 aNormal;\n" +
-                "uniform mat4 uMvp;\n" +
-                "uniform mat4 uModel;\n" +
-                "varying vec4 vColor;\n" +
-                "void main(){\n" +
-                "  vec3 normal=normalize((uModel*vec4(aNormal,0.0)).xyz);\n" +
-                "  vec3 key=normalize(vec3(-0.54,0.46,0.70));\n" +
-                "  vec3 fill=normalize(vec3(0.44,-0.28,0.30));\n" +
-                "  vec3 rim=normalize(vec3(0.36,0.68,0.26));\n" +
-                "  float diffuse=max(dot(normal,key),0.0);\n" +
-                "  float fillLight=max(dot(normal,fill),0.0);\n" +
-                "  float rimLight=pow(max(dot(normal,rim),0.0),2.0);\n" +
-                "  float topness=abs(normal.z);\n" +
-                "  float sideFalloff=mix(0.58,1.04,topness);\n" +
-                "  float grazing=mix(0.10,0.0,topness);\n" +
-                "  float lighting=(0.74+diffuse*0.58+fillLight*0.15+rimLight*0.10+topness*0.16+grazing)*sideFalloff;\n" +
-                "  lighting=clamp(lighting,0.42,1.42);\n" +
-                "  vec3 lit=aColor.rgb*lighting;\n" +
-                "  lit=mix(vec3(dot(lit,vec3(0.30,0.59,0.11))),lit,1.08);\n" +
-                "  vColor=vec4(clamp(lit,0.0,1.0),aColor.a);\n" +
-                "  gl_Position=uMvp*vec4(aPosition,1.0);\n" +
-                "}\n");
-        int fragment = compile(GLES20.GL_FRAGMENT_SHADER,
-                "precision mediump float;\n" +
-                "varying vec4 vColor;\n" +
-                "void main(){ gl_FragColor=vColor; }\n");
+    /**
+     * One buffer, reused for every pass. The old path handed a client-side
+     * FloatBuffer to glVertexAttribPointer each pass, so the driver had to copy
+     * the whole vertex stream on every draw call.
+     */
+    private void createVertexBuffer() {
+        int[] ids = new int[1];
+        GLES30.glGenBuffers(1, ids, 0);
+        vbo = ids[0];
+        GLES30.glGenVertexArrays(1, ids, 0);
+        vao = ids[0];
+
+        GLES30.glBindVertexArray(vao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, MAX_FLOATS * 4, null, GLES30.GL_STREAM_DRAW);
+
+        int stride = FLOATS_PER_VERTEX * 4;
+        GLES30.glVertexAttribPointer(aPosition, 3, GLES30.GL_FLOAT, false, stride, 0);
+        GLES30.glEnableVertexAttribArray(aPosition);
+        GLES30.glVertexAttribPointer(aColor, 4, GLES30.GL_FLOAT, false, stride, 3 * 4);
+        GLES30.glEnableVertexAttribArray(aColor);
+        GLES30.glVertexAttribPointer(aNormal, 3, GLES30.GL_FLOAT, false, stride, 7 * 4);
+        GLES30.glEnableVertexAttribArray(aNormal);
+
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+    }
+
+    private static int createProgram(String vertexSource, String fragmentSource) {
+        int vertex = compile(GLES20.GL_VERTEX_SHADER, vertexSource);
+        int fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource);
         int program = GLES20.glCreateProgram();
         GLES20.glAttachShader(program, vertex);
         GLES20.glAttachShader(program, fragment);

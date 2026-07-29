@@ -144,10 +144,15 @@ header parsing, `ProfileMatcher`, and the `SceneProfile` JSON round-trip.
 .\tools\accuracy-test.ps1
 ```
 
-Runs blargg's hardware test ROMs from `app/src/test/roms/blargg/` in the app, waits for each result
-screen to settle, captures the raw 160x144 framebuffer, and compares it byte-for-byte against the
-goldens in `app/src/test/goldens/blargg/`. Exits non-zero on any mismatch and writes
-`<test>.actual.png` next to the golden that failed.
+Runs the hardware test ROMs from `app/src/test/roms/` in the app, waits for each result screen to
+settle, captures the raw 160x144 framebuffer, and compares it byte-for-byte against the goldens in
+`app/src/test/goldens/`. Exits non-zero on any mismatch and writes `<test>.actual.png` next to the
+golden that failed.
+
+The harness does not wait a fixed duration. After a per-test minimum it polls every six seconds and
+only captures once several consecutive captures are identical, so a slow or loaded host takes longer
+rather than photographing the boot logo. Tests that never settle are reported as errors instead of
+being compared.
 
 This works because a settled blargg screen is deterministic — the same ROM produces a byte-identical
 framebuffer regardless of device or elapsed frame count.
