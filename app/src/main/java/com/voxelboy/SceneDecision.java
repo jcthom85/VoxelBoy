@@ -1,37 +1,47 @@
 package com.voxelboy;
 
+/**
+ * Authored-rule view of a single tile, used by the profile editor and scene
+ * captures. {@link SceneModel} is authoritative for rendering; this resolves the
+ * same authored precedence for one tile without the whole-frame heuristics, and
+ * SceneModelAgreementTest pins the two together.
+ */
 final class SceneDecision {
     private SceneDecision() {
     }
 
-    static Info forTile(SceneProfile profile, int tileId, int x, int y) {
+    static Info forTile(SceneProfile profile, int tileKey, int x, int y) {
         if (profile == null) {
             profile = SceneProfile.NONE;
         }
         SceneProfile.Region region = regionFor(profile, x, y);
-        Float regionHeight = region == null ? null : region.heightOverrides.get(tileId & 0xFF);
-        Float exactHeight = profile.heightOverrides.get(tileId & 0xFF);
-        float height = regionHeight != null ? regionHeight
+        boolean isHidden = profile.hidden.contains(tileKey)
+                || (region != null && region.hidden.contains(tileKey));
+        Float regionHeight = region == null ? null : region.heightOverrides.get(tileKey);
+        Float exactHeight = profile.heightOverrides.get(tileKey);
+        // A hidden tile is never drawn, so it has no height. Reporting one made
+        // this disagree with SceneModel.
+        float height = isHidden ? 0f
+                : regionHeight != null ? regionHeight
                 : exactHeight != null ? exactHeight
-                : defaultHeight(profile, tileId);
+                : defaultHeight(profile, tileKey);
         String model = null;
         if (region != null) {
-            model = region.modelTiles.get(tileId & 0xFF);
+            model = region.modelTiles.get(tileKey);
         }
         if (model == null) {
-            model = profile.modelTiles.get(tileId & 0xFF);
+            model = profile.modelTiles.get(tileKey);
         }
-        boolean hidden = profile.hidden.contains(tileId & 0xFF)
-                || (region != null && region.hidden.contains(tileId & 0xFF));
+        boolean hidden = isHidden;
         boolean flat = !hidden && (height <= profile.flatHeight + 0.003f
-                || profile.floor.contains(tileId & 0xFF)
-                || profile.water.contains(tileId & 0xFF)
-                || profile.ui.contains(tileId & 0xFF));
-        boolean pixelDetail = profile.pixelDetail.contains(tileId & 0xFF)
-                || (region != null && region.pixelDetail.contains(tileId & 0xFF));
-        boolean voxelDetail = profile.voxelDetail.contains(tileId & 0xFF)
-                || (region != null && region.voxelDetail.contains(tileId & 0xFF));
-        boolean voxelSolid = region != null && region.voxelSolid.contains(tileId & 0xFF);
+                || profile.floor.contains(tileKey)
+                || profile.water.contains(tileKey)
+                || profile.ui.contains(tileKey));
+        boolean pixelDetail = profile.pixelDetail.contains(tileKey)
+                || (region != null && region.pixelDetail.contains(tileKey));
+        boolean voxelDetail = profile.voxelDetail.contains(tileKey)
+                || (region != null && region.voxelDetail.contains(tileKey));
+        boolean voxelSolid = region != null && region.voxelSolid.contains(tileKey);
         return new Info(region == null ? "" : region.name, model == null ? "" : model,
                 height, flat, hidden, pixelDetail, voxelDetail, voxelSolid);
     }
@@ -46,8 +56,8 @@ final class SceneDecision {
         return null;
     }
 
-    private static float defaultHeight(SceneProfile profile, int tileId) {
-        int key = tileId & 0xFF;
+    private static float defaultHeight(SceneProfile profile, int tileKey) {
+        int key = tileKey;
         if (profile.floor.contains(key) || profile.ui.contains(key)) {
             return profile.flatHeight;
         }

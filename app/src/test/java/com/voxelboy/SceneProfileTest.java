@@ -1,6 +1,7 @@
 package com.voxelboy;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -139,10 +140,37 @@ public class SceneProfileTest {
     }
 
     @Test
-    public void tileIdsAreParsedAsHexAndMaskedToAByte() throws Exception {
-        SceneProfile profile = SceneProfile.fromJson("{\"name\":\"m\",\"floor\":[\"1FF\",\"0A\"]}");
-        assertTrue(profile.floor.contains(0xFF));
+    public void tileKeysAreParsedAsHexAndNotTruncated() throws Exception {
+        // Keys carry the CGB bank and palette above the low byte, so masking to
+        // 0xFF (as this used to) collapsed distinct tiles onto one entry.
+        SceneProfile profile = SceneProfile.fromJson("{\"name\":\"m\",\"floor\":[\"1603\",\"0A\"]}");
+        assertTrue(profile.floor.contains(0x1603));
         assertTrue(profile.floor.contains(0x0A));
+        assertFalse("0x1603 must not be truncated to 0x03", profile.floor.contains(0x03));
+    }
+
+    @Test
+    public void wideTileKeysSurviveRoundTrip() throws Exception {
+        SceneProfile source = SceneProfile.forRom(null);
+        source.solid.add(0x1603);
+        source.heightOverrides.put(0x0821, 0.25f);
+        source.modelTiles.put(0x1403, "brick");
+
+        SceneProfile result = roundTrip(source);
+        assertTrue(result.solid.contains(0x1603));
+        assertEquals(0.25f, result.heightOverrides.get(0x0821), 1e-6f);
+        assertEquals("brick", result.modelTiles.get(0x1403));
+    }
+
+    @Test
+    public void connectedModelsSurviveRoundTrip() throws Exception {
+        SceneProfile source = SceneProfile.forRom(null);
+        source.connectedModels.add("tetrisBlock");
+        source.connectedModels.add("brick");
+
+        SceneProfile result = roundTrip(source);
+        assertTrue(result.connectedModels.contains("tetrisBlock"));
+        assertTrue(result.connectedModels.contains("brick"));
     }
 
     @Test

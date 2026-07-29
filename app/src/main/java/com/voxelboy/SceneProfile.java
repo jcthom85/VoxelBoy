@@ -29,6 +29,12 @@ final class SceneProfile {
     final Map<Integer, Float> heightOverrides = new HashMap<>();
     final Map<String, TileModel> tileModels = new HashMap<>();
     final Map<Integer, String> modelTiles = new HashMap<>();
+    /**
+     * Names of tile models whose adjacent tiles should be merged into one solid
+     * block instead of drawn as separate cubes. This used to be a hardcoded list
+     * of Tetris model names inside the renderer.
+     */
+    final Set<String> connectedModels = new HashSet<>();
     final List<PlacedModel> placedModels = new ArrayList<>();
     final List<Region> regions = new ArrayList<>();
     float spriteHeight = 0.060f;
@@ -72,6 +78,7 @@ final class SceneProfile {
         readTileSet(object.optJSONArray("voxelDetail"), profile.voxelDetail);
         readHeightMap(object.optJSONObject("height"), profile.heightOverrides);
         readHeightMap(object.optJSONObject("heightOverrides"), profile.heightOverrides);
+        readStringSet(object.optJSONArray("connectedModels"), profile.connectedModels);
         readTileModels(object.optJSONObject("tileModels"), profile.tileModels);
         readModelTiles(object.optJSONObject("modelTiles"), profile.modelTiles);
         readPlacedModels(object.optJSONArray("placedModels"), profile.placedModels);
@@ -125,6 +132,7 @@ final class SceneProfile {
         object.put("hidden", hexArray(hidden));
         object.put("pixelDetail", hexArray(pixelDetail));
         object.put("voxelDetail", hexArray(voxelDetail));
+        object.put("connectedModels", new JSONArray(connectedModels));
         object.put("tileModels", tileModelsJson(tileModels));
         object.put("modelTiles", modelTilesJson(modelTiles));
         object.put("placedModels", placedModelsJson(placedModels));
@@ -144,13 +152,25 @@ final class SceneProfile {
         }
     }
 
+    private static void readStringSet(JSONArray array, Set<String> out) throws Exception {
+        if (array == null) {
+            return;
+        }
+        for (int i = 0; i < array.length(); i++) {
+            String value = array.getString(i).trim();
+            if (!value.isEmpty()) {
+                out.add(value);
+            }
+        }
+    }
+
     private static void readTileSet(JSONArray array, Set<Integer> out) throws Exception {
         if (array == null) {
             return;
         }
         for (int i = 0; i < array.length(); i++) {
             String value = array.getString(i).trim().toLowerCase(Locale.US);
-            out.add(Integer.parseInt(value, 16) & 0xFF);
+            out.add(Integer.parseInt(value, 16));
         }
     }
 
@@ -164,7 +184,7 @@ final class SceneProfile {
         }
         for (int i = 0; i < names.length(); i++) {
             String key = names.getString(i).trim().toLowerCase(Locale.US);
-            out.put(Integer.parseInt(key, 16) & 0xFF, (float) object.getDouble(key));
+            out.put(Integer.parseInt(key, 16), (float) object.getDouble(key));
         }
     }
 
@@ -253,7 +273,7 @@ final class SceneProfile {
         }
         for (int i = 0; i < names.length(); i++) {
             String key = names.getString(i).trim().toLowerCase(Locale.US);
-            out.put(Integer.parseInt(key, 16) & 0xFF, object.getString(key));
+            out.put(Integer.parseInt(key, 16), object.getString(key));
         }
     }
 
@@ -298,7 +318,7 @@ final class SceneProfile {
     private static JSONArray hexArray(Set<Integer> values) {
         JSONArray array = new JSONArray();
         for (int value : values) {
-            array.put(String.format(Locale.US, "%02x", value & 0xFF));
+            array.put(String.format(Locale.US, "%04x", value));
         }
         return array;
     }
@@ -339,7 +359,7 @@ final class SceneProfile {
     private static JSONObject modelTilesJson(Map<Integer, String> values) throws Exception {
         JSONObject object = new JSONObject();
         for (Map.Entry<Integer, String> entry : values.entrySet()) {
-            object.put(String.format(Locale.US, "%02x", entry.getKey() & 0xFF), entry.getValue());
+            object.put(String.format(Locale.US, "%04x", entry.getKey()), entry.getValue());
         }
         return object;
     }
@@ -360,7 +380,7 @@ final class SceneProfile {
     private static JSONObject heightJson(Map<Integer, Float> values) throws Exception {
         JSONObject object = new JSONObject();
         for (Map.Entry<Integer, Float> entry : values.entrySet()) {
-            object.put(String.format(Locale.US, "%02x", entry.getKey() & 0xFF), entry.getValue());
+            object.put(String.format(Locale.US, "%04x", entry.getKey()), entry.getValue());
         }
         return object;
     }

@@ -170,12 +170,22 @@ public class SceneDecisionTest {
     }
 
     @Test
-    public void tileIdIsMaskedToAByte() {
+    public void tileKeysAreNotMaskedToAByte() {
         SceneProfile p = profile();
         p.solid.add(0x15);
-        // 0x115 and -0xEB both mask to 0x15. Phase 1 replaces this byte key with a
-        // real tile identity (bank + resolved tile-data address + palette).
-        assertEquals(0.125f, SceneDecision.forTile(p, 0x115, 0, 0).height, 1e-6f);
-        assertEquals(0.125f, SceneDecision.forTile(p, -0xEB, 0, 0).height, 1e-6f);
+        assertEquals(0.125f, SceneDecision.forTile(p, 0x15, 0, 0).height, 1e-6f);
+        // 0x115 and 0x1615 both used to mask down to 0x15 and wrongly inherit its
+        // rule. They are genuinely different tiles (different bank/palette), so
+        // they must fall through to the default instead.
+        assertEquals(p.flatHeight, SceneDecision.forTile(p, 0x115, 0, 0).height, 1e-6f);
+        assertEquals(p.flatHeight, SceneDecision.forTile(p, 0x1615, 0, 0).height, 1e-6f);
+    }
+
+    @Test
+    public void hiddenTilesReportNoHeight() {
+        SceneProfile p = profile();
+        p.solid.add(0x50);
+        p.hidden.add(0x50);
+        assertEquals(0f, SceneDecision.forTile(p, 0x50, 0, 0).height, 1e-6f);
     }
 }

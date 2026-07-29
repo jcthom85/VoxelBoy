@@ -199,7 +199,7 @@ final class SceneCaptureWriter {
         for (int y = 0; y < NativeEmulator.SCENE_TILES_HIGH; y++) {
             for (int x = 0; x < NativeEmulator.SCENE_TILES_WIDE; x++) {
                 int tileId = data[offset] & 0xFF;
-                SceneDecision.Info info = SceneDecision.forTile(profile, tileId, x, y);
+                SceneDecision.Info info = SceneDecision.forTile(profile, data[offset + 6], x, y);
                 JSONObject tile = new JSONObject();
                 tile.put("x", x);
                 tile.put("y", y);

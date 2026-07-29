@@ -1,6 +1,12 @@
 {
   "name": "Tetris authored gameplay profile",
   "matchCrc32": ["46df91ad"],
+  "connectedModels": [
+    "tetrisBlock",
+    "tetrisActiveBlock",
+    "tetrisSettledBlock",
+    "tetrisPreviewBlock"
+  ],
   "camera": {
     "yaw": 0.090,
     "pitch": 1.46,

@@ -51,7 +51,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private final EmulationRuntime runtime;
     private final int[] framePixels = new int[NativeEmulator.FRAME_WIDTH * NativeEmulator.FRAME_HEIGHT];
     private final int[] sceneData = new int[NativeEmulator.SCENE_INT_COUNT];
-    private final int[] tileHistogram = new int[256];
+    private final SceneModel model = new SceneModel();
     private final int[] verticesByTile = new int[256];
     private final float[][] passVertices = new float[PASS_COUNT][MAX_FLOATS];
     private final int[] passVertexCounts = new int[PASS_COUNT];
@@ -68,7 +68,6 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private int uModel;
     private int vertexCount;
     private int currentPass = PASS_GEOMETRY;
-    private int commonFloorTile;
     private int flatSurfaceCount;
     private int raisedTileCount;
     private int spriteCount;
@@ -127,8 +126,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     String debugSummary() {
         String source = sceneProfile.isAuthored() ? sceneProfile.name : "heuristic";
-        return source + ", floor $" + Integer.toHexString(commonFloorTile)
-                + ", tiles " + topTilesSummary()
+        return source + ", " + model.summary()
                 + ", flat " + flatSurfaceCount
                 + ", raised " + raisedTileCount
                 + ", sprites " + spriteCount
@@ -191,19 +189,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         flatSurfaceCount = 0;
         raisedTileCount = 0;
         spriteCount = 0;
-        Arrays.fill(tileHistogram, 0);
         Arrays.fill(verticesByTile, 0);
         int tileStart = NativeEmulator.SCENE_HEADER_INTS;
-        for (int i = 0; i < TILE_W * TILE_H; i++) {
-            int tileId = sceneData[tileStart + i * NativeEmulator.SCENE_TILE_INTS] & 0xFF;
-            int color = sceneData[tileStart + i * NativeEmulator.SCENE_TILE_INTS + 4];
-            int x = i % TILE_W;
-            int y = i / TILE_W;
-            if (!isHidden(tileId, x, y) && alpha(color) != 0 && luma(color) > 0.03f) {
-                tileHistogram[tileId]++;
-            }
-        }
-        commonFloorTile = sceneProfile.floor.isEmpty() ? mostCommonTile() : firstTile(sceneProfile.floor);
+        // One resolution pass for the whole frame; nothing below reinterprets.
+        model.update(sceneData, sceneProfile, profile);
 
         currentPass = PASS_FLOOR;
         addFlatSurfaces(tileStart);
@@ -585,85 +574,28 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private float heightForTile(int x, int y, int tileId, int attr, int color) {
-        SceneProfile.Region region = regionFor(x, y);
-        if (region != null) {
-            Float regionHeight = mapGet(region.heightOverrides, tileId);
-            if (regionHeight != null) {
-                return regionHeight;
-            }
-        }
-        Float exactHeight = mapGet(sceneProfile.heightOverrides, tileId);
-        if (exactHeight != null) {
-            return exactHeight;
-        }
-        if (setContains(sceneProfile.solid, tileId)) {
-            return 0.125f;
-        }
-        if (setContains(sceneProfile.floor, tileId)) {
-            return sceneProfile.flatHeight;
-        }
-        if (setContains(sceneProfile.water, tileId)) {
-            return sceneProfile.waterHeight;
-        }
-        if (setContains(sceneProfile.ui, tileId)) {
-            return sceneProfile.flatHeight;
-        }
-        if (setContains(sceneProfile.low, tileId)) {
-            return 0.032f;
-        }
-        if (setContains(sceneProfile.mid, tileId)) {
-            return 0.062f;
-        }
-        if (setContains(sceneProfile.high, tileId)) {
-            return 0.105f;
-        }
+    // Interpretation lives in SceneModel. These are thin lookups by position;
+    // the tileId/attr/color parameters are vestigial and disappear when Phase 3
+    // rewrites the renderer against SceneModel directly.
 
-        float luma = luma(color);
-        float edge = neighborContrast(x, y, color);
-        boolean floor = tileId == commonFloorTile || tileHistogram[tileId] >= 28;
-        float height = floor ? 0.020f : 0.045f;
-        height += edge * 0.045f;
-        height += Math.max(0f, 0.62f - luma) * 0.025f;
-        height += ((tileId * 37) & 0x0F) * 0.0009f;
-        if ((attr & 0x80) != 0) {
-            height += 0.012f;
-        }
-        if (profile.name.contains("Top-down") && !floor && tileHistogram[tileId] <= 8) {
-            height += 0.022f;
-        }
-        return Math.min(0.090f, height + profile.depthBias * 0.065f);
+    private float heightForTile(int x, int y, int tileId, int attr, int color) {
+        return model.heightAt(x, y);
     }
 
     private boolean shouldDrawPixelDetail(int tileId, int x, int y) {
-        SceneProfile.Region region = regionFor(x, y);
-        if (region != null && setContains(region.pixelDetail, tileId)) {
-            return true;
-        }
-        if (!sceneProfile.pixelDetail.isEmpty()) {
-            return setContains(sceneProfile.pixelDetail, tileId);
-        }
-        return isFlatTile(tileId, x, y) || setContains(sceneProfile.high, tileId)
-                || setContains(sceneProfile.ui, tileId);
+        return model.has(x, y, SceneModel.FLAG_PIXEL_DETAIL);
     }
 
     private boolean shouldDrawVoxelDetail(int tileId, int x, int y) {
-        SceneProfile.Region region = regionFor(x, y);
-        if (region != null && setContains(region.voxelDetail, tileId)) {
-            return true;
-        }
-        return setContains(sceneProfile.voxelDetail, tileId);
+        return model.has(x, y, SceneModel.FLAG_VOXEL_DETAIL);
     }
 
     private boolean shouldDrawPixelModel(int tileId, int x, int y) {
-        SceneProfile.Region region = pixelModelRegionFor(tileId, x, y);
-        return region != null && region.pixelModel != null && !region.pixelModel.isEmpty()
-                && setContains(region.pixelDetail, tileId);
+        return model.has(x, y, SceneModel.FLAG_PIXEL_MODEL);
     }
 
     private boolean shouldDrawSolidVoxelTile(int tileId, int x, int y) {
-        SceneProfile.Region region = regionFor(x, y);
-        return region != null && setContains(region.voxelSolid, tileId);
+        return model.has(x, y, SceneModel.FLAG_VOXEL_SOLID);
     }
 
     private boolean shouldDrawConnectedBlock(int tileId, int x, int y) {
@@ -671,42 +603,27 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private SceneProfile.TileModel tileModelFor(int tileId, int x, int y) {
-        String name = tileModelNameFor(tileId, x, y);
+        String name = model.modelAt(x, y);
         return name == null ? null : sceneProfile.tileModels.get(name);
     }
 
     private String tileModelNameFor(int tileId, int x, int y) {
-        SceneProfile.Region region = regionFor(x, y);
-        String name = null;
-        if (region != null) {
-            name = region.modelTiles.get(TILE_BOXES[tileId & 0xFF]);
-        }
-        if (name == null) {
-            name = sceneProfile.modelTiles.get(TILE_BOXES[tileId & 0xFF]);
-        }
-        return name;
+        return model.modelAt(x, y);
     }
 
+    /** Connectivity is declared by the profile, not by hardcoded model names. */
     private String connectedBlockModelName(int tileId, int x, int y) {
-        if (isHidden(tileId, x, y) || isFlatTile(tileId, x, y)) {
+        if (!model.has(x, y, SceneModel.FLAG_CONNECTED)) {
             return null;
         }
-        String name = tileModelNameFor(tileId, x, y);
-        if (isConnectedBlockModel(name)) {
-            return name;
+        if (model.has(x, y, SceneModel.FLAG_HIDDEN) || model.has(x, y, SceneModel.FLAG_FLAT)) {
+            return null;
         }
-        return null;
-    }
-
-    private boolean isConnectedBlockModel(String name) {
-        return "tetrisBlock".equals(name)
-                || "tetrisActiveBlock".equals(name)
-                || "tetrisSettledBlock".equals(name)
-                || "tetrisPreviewBlock".equals(name);
+        return model.modelAt(x, y);
     }
 
     private float heightForPixelVoxel(int x, int y, int tileId, int attr, int color) {
-        return heightForTile(x, y, tileId, attr, color);
+        return model.heightAt(x, y);
     }
 
     private boolean isVoxelPixel(int color, int tileAverageColor) {
@@ -718,56 +635,16 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         return pixelLuma < averageLuma - 0.035f || pixelLuma < 0.34f;
     }
 
-    private boolean isHidden(int tileId) {
-        return setContains(sceneProfile.hidden, tileId);
-    }
-
     private boolean isHidden(int tileId, int x, int y) {
-        SceneProfile.Region region = regionFor(x, y);
-        return isHidden(tileId) || (region != null && setContains(region.hidden, tileId));
+        return model.has(x, y, SceneModel.FLAG_HIDDEN);
     }
 
     private boolean isFlatTile(int tileId, int x, int y) {
-        if (isHidden(tileId, x, y)) {
-            return false;
-        }
-        SceneProfile.Region region = regionFor(x, y);
-        if (region != null) {
-            Float regionHeight = mapGet(region.heightOverrides, tileId);
-            if (regionHeight != null) {
-                return regionHeight <= sceneProfile.flatHeight + 0.003f;
-            }
-        }
-        Float exactHeight = mapGet(sceneProfile.heightOverrides, tileId);
-        if (exactHeight != null) {
-            return exactHeight <= sceneProfile.flatHeight + 0.003f;
-        }
-        if (setContains(sceneProfile.floor, tileId) || setContains(sceneProfile.water, tileId)
-                || setContains(sceneProfile.ui, tileId)) {
-            return true;
-        }
-        if (sceneProfile.isAuthored()) {
-            return false;
-        }
-        return tileId == commonFloorTile || tileHistogram[tileId] >= 28;
+        return model.has(x, y, SceneModel.FLAG_FLAT);
     }
 
     private float flatHeightForTile(int tileId, int x, int y) {
-        if (setContains(sceneProfile.water, tileId)) {
-            return sceneProfile.waterHeight;
-        }
-        SceneProfile.Region region = regionFor(x, y);
-        if (region != null) {
-            Float regionHeight = mapGet(region.heightOverrides, tileId);
-            if (regionHeight != null) {
-                return regionHeight;
-            }
-        }
-        Float exactHeight = mapGet(sceneProfile.heightOverrides, tileId);
-        if (exactHeight != null) {
-            return exactHeight;
-        }
-        return sceneProfile.flatHeight;
+        return model.heightAt(x, y);
     }
 
     private SceneProfile.Region regionFor(int x, int y) {
@@ -822,56 +699,14 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         return sceneData[index];
     }
 
-    private int mostCommonTile() {
-        int best = 0;
-        int bestCount = -1;
-        for (int i = 0; i < tileHistogram.length; i++) {
-            if (tileHistogram[i] > bestCount) {
-                best = i;
-                bestCount = tileHistogram[i];
-            }
-        }
-        return best;
-    }
 
-    private String topTilesSummary() {
-        int first = -1;
-        int second = -1;
-        int third = -1;
-        for (int i = 0; i < tileHistogram.length; i++) {
-            if (first < 0 || tileHistogram[i] > tileHistogram[first]) {
-                third = second;
-                second = first;
-                first = i;
-            } else if (second < 0 || tileHistogram[i] > tileHistogram[second]) {
-                third = second;
-                second = i;
-            } else if (third < 0 || tileHistogram[i] > tileHistogram[third]) {
-                third = i;
-            }
-        }
-        return "$" + hex(first) + ":" + count(first)
-                + " $" + hex(second) + ":" + count(second)
-                + " $" + hex(third) + ":" + count(third);
-    }
 
-    private int count(int tileId) {
-        return tileId < 0 ? 0 : tileHistogram[tileId];
-    }
 
-    private String hex(int tileId) {
-        if (tileId < 0) {
-            return "--";
-        }
-        String value = Integer.toHexString(tileId & 0xFF);
-        return value.length() == 1 ? "0" + value : value;
-    }
 
     private void buildBootScene() {
         vertexCount = 0;
         Arrays.fill(passVertexCounts, 0);
         currentPass = PASS_GEOMETRY;
-        commonFloorTile = 0;
         for (int y = 0; y < TILE_H; y++) {
             for (int x = TILE_W - 1; x >= 0; x--) {
                 int shade = ((x + y) & 1) == 0 ? 0xFF5E7A49 : 0xFF445A38;
@@ -2125,14 +1960,6 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         return values.get(TILE_BOXES[tileId & 0xFF]);
     }
 
-    private static int firstTile(Set<Integer> values) {
-        for (int i = 0; i < TILE_BOXES.length; i++) {
-            if (values.contains(TILE_BOXES[i])) {
-                return i;
-            }
-        }
-        return 0;
-    }
 
     private static int createProgram() {
         int vertex = compile(GLES20.GL_VERTEX_SHADER,

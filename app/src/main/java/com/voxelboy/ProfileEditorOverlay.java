@@ -20,27 +20,30 @@ final class ProfileEditorOverlay extends View {
         final int x2;
         final int y2;
         final int tileId;
+        /** Canonical identity; this is what authored profiles are keyed on. */
+        final int tileKey;
         final SceneDecision.Info info;
         final int placedIndex;
         final String placedName;
         final int partIndex;
 
-        Selection(int x1, int y1, int x2, int y2, int tileId, SceneDecision.Info info) {
-            this(x1, y1, x2, y2, tileId, info, -1, "", -1);
+        Selection(int x1, int y1, int x2, int y2, int tileId, int tileKey, SceneDecision.Info info) {
+            this(x1, y1, x2, y2, tileId, tileKey, info, -1, "", -1);
         }
 
-        Selection(int x1, int y1, int x2, int y2, int tileId, SceneDecision.Info info,
+        Selection(int x1, int y1, int x2, int y2, int tileId, int tileKey, SceneDecision.Info info,
                   int placedIndex, String placedName) {
-            this(x1, y1, x2, y2, tileId, info, placedIndex, placedName, -1);
+            this(x1, y1, x2, y2, tileId, tileKey, info, placedIndex, placedName, -1);
         }
 
-        Selection(int x1, int y1, int x2, int y2, int tileId, SceneDecision.Info info,
+        Selection(int x1, int y1, int x2, int y2, int tileId, int tileKey, SceneDecision.Info info,
                   int placedIndex, String placedName, int partIndex) {
             this.x1 = Math.min(x1, x2);
             this.y1 = Math.min(y1, y2);
             this.x2 = Math.max(x1, x2);
             this.y2 = Math.max(y1, y2);
             this.tileId = tileId;
+            this.tileKey = tileKey;
             this.info = info;
             this.placedIndex = placedIndex;
             this.placedName = placedName == null ? "" : placedName;
@@ -217,8 +220,9 @@ final class ProfileEditorOverlay extends View {
         selectedPlacedIndex = -1;
         selectedPartIndex = -1;
         int tileId = tileIdAt(x, y);
+        int tileKey = tileKeyAt(x, y);
         selection = new Selection(startX < 0 ? x : startX, startY < 0 ? y : startY, x, y, tileId,
-                SceneDecision.forTile(sceneProfile, tileId, x, y));
+                tileKey, SceneDecision.forTile(sceneProfile, tileKey, x, y));
         if (listener != null) {
             listener.onSelectionChanged(selection);
         }
@@ -230,12 +234,23 @@ final class ProfileEditorOverlay extends View {
         selectedPartIndex = partIndex;
         SceneProfile.PlacedModel placed = sceneProfile.placedModels.get(placedIndex);
         int tileId = tileIdAt(x, y);
-        selection = new Selection(x, y, x, y, tileId, SceneDecision.forTile(sceneProfile, tileId, x, y),
+        int tileKey = tileKeyAt(x, y);
+        selection = new Selection(x, y, x, y, tileId, tileKey,
+                SceneDecision.forTile(sceneProfile, tileKey, x, y),
                 placedIndex, placed.name, partIndex);
         if (listener != null) {
             listener.onSelectionChanged(selection);
         }
         invalidate();
+    }
+
+    private int tileKeyAt(int x, int y) {
+        int index = NativeEmulator.SCENE_HEADER_INTS
+                + (y * NativeEmulator.SCENE_TILES_WIDE + x) * NativeEmulator.SCENE_TILE_INTS + 6;
+        if (index < 0 || index >= sceneData.length) {
+            return 0;
+        }
+        return sceneData[index];
     }
 
     private int tileIdAt(int x, int y) {

@@ -782,11 +782,11 @@ public final class MainActivity extends Activity {
         region.x2 = currentSelection.x2;
         region.y2 = currentSelection.y2;
         if ("voxelSolid".equals(mode)) {
-            region.voxelSolid.add(currentSelection.tileId);
-            region.heightOverrides.put(currentSelection.tileId, 0.070f);
+            region.voxelSolid.add(currentSelection.tileKey);
+            region.heightOverrides.put(currentSelection.tileKey, 0.070f);
         } else {
-            region.pixelDetail.add(currentSelection.tileId);
-            region.heightOverrides.put(currentSelection.tileId, 0.002f);
+            region.pixelDetail.add(currentSelection.tileKey);
+            region.heightOverrides.put(currentSelection.tileKey, 0.002f);
         }
         pushUndoProfile();
         currentSceneProfile.regions.add(region);
@@ -806,8 +806,8 @@ public final class MainActivity extends Activity {
         for (int y = 0; y < NativeEmulator.SCENE_TILES_HIGH; y++) {
             for (int x = 0; x < NativeEmulator.SCENE_TILES_WIDE; x++) {
                 int offset = tileStart + (y * NativeEmulator.SCENE_TILES_WIDE + x) * NativeEmulator.SCENE_TILE_INTS;
-                int tileId = sceneSnapshot[offset] & 0xFF;
-                SceneDecision.Info info = SceneDecision.forTile(currentSceneProfile, tileId, x, y);
+                int tileKey = sceneSnapshot[offset + 6];
+                SceneDecision.Info info = SceneDecision.forTile(currentSceneProfile, tileKey, x, y);
                 if (!info.model.isEmpty()) {
                     increment(models, info.model);
                 }

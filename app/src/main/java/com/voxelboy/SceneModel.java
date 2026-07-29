@@ -1,0 +1,444 @@
+package com.voxelboy;
+
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Resolves one frame of raw scene data into a single semantic description of the
+ * screen, before any geometry is generated.
+ *
+ * <p>This exists because the same questions - is this tile flat? how tall is it?
+ * is it hidden? - used to be answered in two places, {@link SceneDecision} and
+ * inline in the renderer, with rules that had already drifted apart. The
+ * renderer now reads this and interprets nothing itself.
+ *
+ * <p>Tiles are keyed by {@link TileKey}, not by the raw tilemap byte, so tiles
+ * that merely share an id are kept distinct.
+ *
+ * <p>Instances are reused across frames; {@link #update} overwrites in place and
+ * allocates nothing per frame.
+ */
+final class SceneModel {
+    static final int TILES_WIDE = NativeEmulator.SCENE_TILES_WIDE;
+    static final int TILES_HIGH = NativeEmulator.SCENE_TILES_HIGH;
+    static final int TILE_COUNT = TILES_WIDE * TILES_HIGH;
+
+    static final byte ROLE_UNKNOWN = 0;
+    static final byte ROLE_FLOOR = 1;
+    static final byte ROLE_WATER = 2;
+    static final byte ROLE_UI = 3;
+    static final byte ROLE_LOW = 4;
+    static final byte ROLE_MID = 5;
+    static final byte ROLE_HIGH = 6;
+    static final byte ROLE_SOLID = 7;
+    static final byte ROLE_HIDDEN = 8;
+
+    static final int FLAG_FLAT = 1;
+    static final int FLAG_HIDDEN = 1 << 1;
+    static final int FLAG_PIXEL_DETAIL = 1 << 2;
+    static final int FLAG_VOXEL_DETAIL = 1 << 3;
+    static final int FLAG_VOXEL_SOLID = 1 << 4;
+    /** Tile resolved from the window map rather than the background map. */
+    static final int FLAG_WINDOW = 1 << 5;
+    /** Tile belongs to a model whose neighbours should be merged into one block. */
+    static final int FLAG_CONNECTED = 1 << 6;
+    static final int FLAG_PIXEL_MODEL = 1 << 7;
+    /** An authored profile rule decided this tile; no heuristic was applied. */
+    static final int FLAG_AUTHORED = 1 << 8;
+
+    /** Heights for the authored size classes. */
+    static final float HEIGHT_LOW = 0.032f;
+    static final float HEIGHT_MID = 0.062f;
+    static final float HEIGHT_HIGH = 0.105f;
+    static final float HEIGHT_SOLID = 0.125f;
+    /** A tile within this of the profile's flat height counts as flat. */
+    static final float FLAT_EPSILON = 0.003f;
+    private static final float MAX_HEURISTIC_HEIGHT = 0.090f;
+    /** A tile appearing at least this often is treated as background floor. */
+    private static final int FLOOR_FREQUENCY = 28;
+
+    final int[] tileKey = new int[TILE_COUNT];
+    final int[] rawTileId = new int[TILE_COUNT];
+    final int[] attr = new int[TILE_COUNT];
+    final int[] avgArgb = new int[TILE_COUNT];
+    final int[] flags = new int[TILE_COUNT];
+    final float[] height = new float[TILE_COUNT];
+    final byte[] role = new byte[TILE_COUNT];
+    final String[] modelName = new String[TILE_COUNT];
+    final String[] regionName = new String[TILE_COUNT];
+    final String[] pixelModelName = new String[TILE_COUNT];
+
+    /** Occurrence count per tile key across the visible screen. */
+    private final int[] histogram = new int[TileKey.KEY_SPACE];
+    private final int[] touchedKeys = new int[TILE_COUNT];
+    private int touchedCount;
+
+    private int commonFloorKey;
+    private int flatCount;
+    private int raisedCount;
+    private int hiddenCount;
+
+    int commonFloorKey() {
+        return commonFloorKey;
+    }
+
+    int flatCount() {
+        return flatCount;
+    }
+
+    int raisedCount() {
+        return raisedCount;
+    }
+
+    int frequency(int key) {
+        return key >= 0 && key < histogram.length ? histogram[key] : 0;
+    }
+
+    static int indexOf(int x, int y) {
+        return y * TILES_WIDE + x;
+    }
+
+    boolean has(int x, int y, int flag) {
+        return (flags[indexOf(x, y)] & flag) != 0;
+    }
+
+    float heightAt(int x, int y) {
+        return height[indexOf(x, y)];
+    }
+
+    byte roleAt(int x, int y) {
+        return role[indexOf(x, y)];
+    }
+
+    int keyAt(int x, int y) {
+        return tileKey[indexOf(x, y)];
+    }
+
+    int colorAt(int x, int y) {
+        return avgArgb[indexOf(x, y)];
+    }
+
+    String modelAt(int x, int y) {
+        return modelName[indexOf(x, y)];
+    }
+
+    void update(int[] sceneData, SceneProfile profile, RomProfile romProfile) {
+        SceneProfile sceneProfile = profile == null ? SceneProfile.NONE : profile;
+        RomProfile rom = romProfile == null ? RomProfile.GENERIC : romProfile;
+
+        readTiles(sceneData);
+        buildHistogram(sceneProfile);
+        resolveTiles(sceneProfile, rom);
+    }
+
+    private void readTiles(int[] sceneData) {
+        int base = NativeEmulator.SCENE_HEADER_INTS;
+        int stride = NativeEmulator.SCENE_TILE_INTS;
+        for (int i = 0; i < TILE_COUNT; i++) {
+            int o = base + i * stride;
+            rawTileId[i] = sceneData[o] & 0xFF;
+            attr[i] = sceneData[o + 1];
+            avgArgb[i] = sceneData[o + 4];
+            int tileFlags = sceneData[o + 5];
+            tileKey[i] = sceneData[o + 6];
+            flags[i] = (tileFlags & NativeEmulator.TILE_FLAG_WINDOW) != 0 ? FLAG_WINDOW : 0;
+            modelName[i] = null;
+            regionName[i] = null;
+            pixelModelName[i] = null;
+            role[i] = ROLE_UNKNOWN;
+            height[i] = 0f;
+        }
+    }
+
+    /**
+     * Counts how often each tile key is on screen. Only keys actually seen are
+     * cleared afterwards, so this stays cheap despite the wide key space.
+     */
+    private void buildHistogram(SceneProfile profile) {
+        for (int i = 0; i < touchedCount; i++) {
+            histogram[touchedKeys[i]] = 0;
+        }
+        touchedCount = 0;
+
+        for (int i = 0; i < TILE_COUNT; i++) {
+            int key = tileKey[i];
+            if (key < 0 || key >= histogram.length) {
+                continue;
+            }
+            int color = avgArgb[i];
+            // Blank and fully transparent tiles are not evidence of a floor.
+            if (alpha(color) == 0 || luma(color) <= 0.03f) {
+                continue;
+            }
+            if (profile.hidden.contains(key)) {
+                continue;
+            }
+            if (histogram[key] == 0) {
+                touchedKeys[touchedCount++] = key;
+            }
+            histogram[key]++;
+        }
+
+        commonFloorKey = profile.floor.isEmpty() ? mostCommonKey() : firstOf(profile.floor);
+    }
+
+    private int mostCommonKey() {
+        int best = 0;
+        int bestCount = -1;
+        for (int i = 0; i < touchedCount; i++) {
+            int key = touchedKeys[i];
+            if (histogram[key] > bestCount) {
+                bestCount = histogram[key];
+                best = key;
+            }
+        }
+        return best;
+    }
+
+    private static int firstOf(Set<Integer> values) {
+        int best = Integer.MAX_VALUE;
+        for (Integer value : values) {
+            if (value != null && value < best) {
+                best = value;
+            }
+        }
+        return best == Integer.MAX_VALUE ? 0 : best;
+    }
+
+    private void resolveTiles(SceneProfile profile, RomProfile rom) {
+        flatCount = 0;
+        raisedCount = 0;
+        hiddenCount = 0;
+        for (int y = 0; y < TILES_HIGH; y++) {
+            for (int x = 0; x < TILES_WIDE; x++) {
+                resolveTile(profile, rom, x, y);
+            }
+        }
+    }
+
+    private void resolveTile(SceneProfile profile, RomProfile rom, int x, int y) {
+        int i = indexOf(x, y);
+        int key = tileKey[i];
+        SceneProfile.Region region = regionFor(profile, x, y);
+        regionName[i] = region == null ? "" : region.name;
+
+        if (profile.hidden.contains(key) || (region != null && region.hidden.contains(key))) {
+            flags[i] |= FLAG_HIDDEN | FLAG_AUTHORED;
+            role[i] = ROLE_HIDDEN;
+            height[i] = 0f;
+            hiddenCount++;
+            return;
+        }
+
+        String model = region == null ? null : region.modelTiles.get(key);
+        if (model == null) {
+            model = profile.modelTiles.get(key);
+        }
+        modelName[i] = model;
+        if (model != null && profile.connectedModels.contains(model)) {
+            flags[i] |= FLAG_CONNECTED;
+        }
+
+        if (region != null && region.voxelSolid.contains(key)) {
+            flags[i] |= FLAG_VOXEL_SOLID;
+        }
+        if (region != null && region.voxelDetail.contains(key)) {
+            flags[i] |= FLAG_VOXEL_DETAIL;
+        } else if (profile.voxelDetail.contains(key)) {
+            flags[i] |= FLAG_VOXEL_DETAIL;
+        }
+
+        SceneProfile.Region pixelRegion = pixelModelRegionFor(profile, key, x, y);
+        if (pixelRegion != null) {
+            flags[i] |= FLAG_PIXEL_MODEL;
+            pixelModelName[i] = pixelRegion.pixelModel;
+        }
+
+        resolveHeightAndRole(profile, rom, region, x, y, i, key);
+
+        if (pixelDetailFor(profile, region, key, i)) {
+            flags[i] |= FLAG_PIXEL_DETAIL;
+        }
+
+        if ((flags[i] & FLAG_FLAT) != 0) {
+            flatCount++;
+        } else {
+            raisedCount++;
+        }
+    }
+
+    private void resolveHeightAndRole(SceneProfile profile, RomProfile rom,
+                                      SceneProfile.Region region, int x, int y, int i, int key) {
+        Float regionHeight = region == null ? null : region.heightOverrides.get(key);
+        if (regionHeight != null) {
+            setAuthoredHeight(profile, i, regionHeight);
+            return;
+        }
+        Float exactHeight = profile.heightOverrides.get(key);
+        if (exactHeight != null) {
+            setAuthoredHeight(profile, i, exactHeight);
+            return;
+        }
+        if (profile.solid.contains(key)) {
+            setAuthored(profile, i, ROLE_SOLID, HEIGHT_SOLID);
+            return;
+        }
+        if (profile.floor.contains(key)) {
+            setAuthored(profile, i, ROLE_FLOOR, profile.flatHeight);
+            return;
+        }
+        if (profile.water.contains(key)) {
+            setAuthored(profile, i, ROLE_WATER, profile.waterHeight);
+            return;
+        }
+        if (profile.ui.contains(key)) {
+            setAuthored(profile, i, ROLE_UI, profile.flatHeight);
+            return;
+        }
+        if (profile.low.contains(key)) {
+            setAuthored(profile, i, ROLE_LOW, HEIGHT_LOW);
+            return;
+        }
+        if (profile.mid.contains(key)) {
+            setAuthored(profile, i, ROLE_MID, HEIGHT_MID);
+            return;
+        }
+        if (profile.high.contains(key)) {
+            setAuthored(profile, i, ROLE_HIGH, HEIGHT_HIGH);
+            return;
+        }
+        heuristicHeight(profile, rom, x, y, i, key);
+    }
+
+    private void setAuthoredHeight(SceneProfile profile, int i, float value) {
+        byte resolved = value <= profile.waterHeight + FLAT_EPSILON ? ROLE_WATER
+                : value <= profile.flatHeight + FLAT_EPSILON ? ROLE_FLOOR
+                : value >= HEIGHT_SOLID ? ROLE_SOLID
+                : value >= HEIGHT_HIGH ? ROLE_HIGH
+                : value >= HEIGHT_MID ? ROLE_MID : ROLE_LOW;
+        setAuthored(profile, i, resolved, value);
+    }
+
+    private void setAuthored(SceneProfile profile, int i, byte tileRole, float value) {
+        role[i] = tileRole;
+        height[i] = value;
+        flags[i] |= FLAG_AUTHORED;
+        if (value <= profile.flatHeight + FLAT_EPSILON) {
+            flags[i] |= FLAG_FLAT;
+        }
+    }
+
+    /**
+     * Fallback for tiles no authored rule covers. Mixes tile frequency, contrast
+     * against neighbours and inverse luma into a height.
+     */
+    private void heuristicHeight(SceneProfile profile, RomProfile rom, int x, int y, int i, int key) {
+        int color = avgArgb[i];
+        boolean floor = key == commonFloorKey || histogram[key] >= FLOOR_FREQUENCY;
+        if (floor) {
+            role[i] = ROLE_FLOOR;
+            // An authored profile that says nothing about a tile means it is not
+            // scenery, so only unauthored profiles get a heuristic flat floor.
+            if (!profile.isAuthored()) {
+                flags[i] |= FLAG_FLAT;
+            }
+        } else {
+            role[i] = ROLE_UNKNOWN;
+        }
+
+        float value = floor ? 0.020f : 0.045f;
+        value += neighborContrast(x, y, color) * 0.045f;
+        value += Math.max(0f, 0.62f - luma(color)) * 0.025f;
+        if ((attr[i] & 0x80) != 0) {
+            value += 0.012f;
+        }
+        if (rom.name.contains("Top-down") && !floor && histogram[key] <= 8) {
+            value += 0.022f;
+        }
+        height[i] = Math.min(MAX_HEURISTIC_HEIGHT, value + rom.depthBias * 0.065f);
+    }
+
+    private boolean pixelDetailFor(SceneProfile profile, SceneProfile.Region region, int key, int i) {
+        if (region != null && region.pixelDetail.contains(key)) {
+            return true;
+        }
+        if (!profile.pixelDetail.isEmpty()) {
+            return profile.pixelDetail.contains(key);
+        }
+        return (flags[i] & FLAG_FLAT) != 0 || profile.high.contains(key) || profile.ui.contains(key);
+    }
+
+    private static SceneProfile.Region regionFor(SceneProfile profile, int x, int y) {
+        for (int i = 0; i < profile.regions.size(); i++) {
+            SceneProfile.Region region = profile.regions.get(i);
+            if (region.contains(x, y)) {
+                return region;
+            }
+        }
+        return null;
+    }
+
+    private static SceneProfile.Region pixelModelRegionFor(SceneProfile profile, int key, int x, int y) {
+        for (int i = 0; i < profile.regions.size(); i++) {
+            SceneProfile.Region region = profile.regions.get(i);
+            if (!region.contains(x, y) || region.pixelModel == null || region.pixelModel.isEmpty()) {
+                continue;
+            }
+            if (region.pixelDetail.contains(key)) {
+                return region;
+            }
+        }
+        return null;
+    }
+
+    private float neighborContrast(int x, int y, int color) {
+        float here = luma(color);
+        float total = 0f;
+        int count = 0;
+        if (x > 0) {
+            total += Math.abs(here - luma(avgArgb[indexOf(x - 1, y)]));
+            count++;
+        }
+        if (x < TILES_WIDE - 1) {
+            total += Math.abs(here - luma(avgArgb[indexOf(x + 1, y)]));
+            count++;
+        }
+        if (y > 0) {
+            total += Math.abs(here - luma(avgArgb[indexOf(x, y - 1)]));
+            count++;
+        }
+        if (y < TILES_HIGH - 1) {
+            total += Math.abs(here - luma(avgArgb[indexOf(x, y + 1)]));
+            count++;
+        }
+        return count == 0 ? 0f : total / count;
+    }
+
+    static float luma(int argb) {
+        float r = ((argb >> 16) & 0xFF) / 255f;
+        float g = ((argb >> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        return 0.299f * r + 0.587f * g + 0.114f * b;
+    }
+
+    static int alpha(int argb) {
+        return (argb >>> 24) & 0xFF;
+    }
+
+    String summary() {
+        return "flat " + flatCount + ", raised " + raisedCount + ", hidden " + hiddenCount
+                + ", floor " + TileKey.describe(commonFloorKey);
+    }
+
+    /** Test seam: resets derived state so a fresh frame can be resolved. */
+    void reset() {
+        for (int i = 0; i < touchedCount; i++) {
+            histogram[touchedKeys[i]] = 0;
+        }
+        touchedCount = 0;
+        Arrays.fill(flags, 0);
+        Arrays.fill(height, 0f);
+        Arrays.fill(role, ROLE_UNKNOWN);
+    }
+}
