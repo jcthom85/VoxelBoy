@@ -16,7 +16,16 @@ constexpr int kPixelCount = kFrameWidth * kFrameHeight;
 constexpr int kSceneHeaderInts = 13;
 constexpr int kSceneTilesWide = 20;
 constexpr int kSceneTilesHigh = 18;
-constexpr int kSceneTileInts = 6;
+constexpr int kSceneTileInts = 7;
+
+// Canonical tile identity, packed as (bank << 12) | (palette << 9) | index.
+// A raw tile id is not an identity: LCDC.4 selects signed or unsigned tile-data
+// addressing, so id 0x00 is a different tile in each mode, and on CGB the same
+// id in VRAM bank 1 or under a different palette is different graphics too.
+// The index is the 16-byte tile slot from 0x8000, so it spans 0..383.
+constexpr int kTileIndexCount = 384;
+constexpr int kTileKeyPaletteShift = 9;
+constexpr int kTileKeyBankShift = 12;
 
 // Bits in a tile's flags int (index 5).
 constexpr int kTileFlagWindow = 1 << 0;   // resolved from the window map, not BG
@@ -467,6 +476,17 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
             uint8_t tileId = vram[mapOffset];
             // CGB tile attributes live at the same map offset in VRAM bank 1.
             uint8_t attr = (cgb && hasBank1) ? vram[kVramBankSize + mapOffset] : 0;
+            // Signed mode addresses from 0x9000, which is slot 256; ids 0x80-0xFF
+            // land on the same slots in both modes, ids 0x00-0x7F do not.
+            int tileIndex = (rowLcdc & 0x10) != 0
+                    ? static_cast<int>(tileId)
+                    : 256 + static_cast<int>(static_cast<int8_t>(tileId));
+            int tileBank = (cgb && (attr & 0x08) != 0) ? 1 : 0;
+            int tilePalette = cgb ? (attr & 0x07) : 0;
+            int tileKey = (tileBank << kTileKeyBankShift)
+                    | (tilePalette << kTileKeyPaletteShift)
+                    | tileIndex;
+
             out[offset++] = tileId;
             out[offset++] = attr;
             out[offset++] = mapCol;
@@ -474,6 +494,7 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
             out[offset++] = static_cast<jint>(averageTileArgb(*emulator, tx, ty));
             out[offset++] = (isWindow ? kTileFlagWindow : 0)
                     | ((rowLcdc & 0x01) != 0 ? kTileFlagBgEnabled : 0);
+            out[offset++] = tileKey;
         }
     }
 

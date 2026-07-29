@@ -6,7 +6,7 @@ final class NativeEmulator implements AutoCloseable {
     static final int SCENE_TILES_WIDE = 20;
     static final int SCENE_TILES_HIGH = 18;
     static final int SCENE_HEADER_INTS = 13;
-    static final int SCENE_TILE_INTS = 6;
+    static final int SCENE_TILE_INTS = 7;
 
     /** Bits in a tile's flags int (index 5 of its record). */
     static final int TILE_FLAG_WINDOW = 1;

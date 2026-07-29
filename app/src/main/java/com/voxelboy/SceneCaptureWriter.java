@@ -211,6 +211,11 @@ final class SceneCaptureWriter {
                 int flags = data[offset + 5];
                 tile.put("layer", (flags & NativeEmulator.TILE_FLAG_WINDOW) != 0 ? "window" : "bg");
                 tile.put("bgEnabled", (flags & NativeEmulator.TILE_FLAG_BG_ENABLED) != 0);
+                int key = data[offset + 6];
+                tile.put("tileKey", String.format(Locale.US, "%04x", key));
+                tile.put("tileAddr", String.format(Locale.US, "0x%04x", TileKey.address(key)));
+                tile.put("tileBank", TileKey.bank(key));
+                tile.put("tilePalette", TileKey.palette(key));
                 tile.put("region", info.region);
                 tile.put("model", info.model);
                 tile.put("height", info.height);
