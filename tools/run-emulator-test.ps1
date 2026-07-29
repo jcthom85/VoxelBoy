@@ -1,5 +1,6 @@
 param(
-    [string]$Device = "emulator-5554",
+    [string]$Device = "",
+    [string]$Avd = "",
     [string]$RomPattern = "Legend of Zelda, The - Link's Awakening DX*",
     [bool]$CleanRemoteRoms = $true,
     [bool]$RunGameplayMacro = $true,
@@ -8,6 +9,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $remoteRomDir = "/sdcard/Android/data/com.voxelboy/files/roms"
@@ -68,6 +71,8 @@ try {
             $adb = $rootAdb
         }
     }
+
+    $Device = Resolve-VoxelBoyDevice $adb $Device $Avd
 
     & .\gradlew.bat assembleDebug
     & $adb -s $Device wait-for-device

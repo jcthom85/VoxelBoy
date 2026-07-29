@@ -23,3 +23,13 @@ test-states/*
 captures/
 /*.png
 /*.json
+
+# Failure artifacts written by tools/accuracy-test.ps1
+*.actual.png
+
+# Committed accuracy test ROMs and goldens are homebrew diagnostics, not user
+# ROMs. These negations must stay last so they override the rules above.
+!app/src/test/roms/
+!app/src/test/roms/**
+!app/src/test/goldens/
+!app/src/test/goldens/**

@@ -1,0 +1,12 @@
+﻿{
+    "description":  "SHA-256 of the settled 160x144 framebuffer for each blargg test ROM.",
+    "core":  "SameBoy v1.0.3",
+    "recorded":  "2026-07-29",
+    "tests":  {
+                  "cpu_instrs":  "085aeb04aa0382e53569445e6a06e53fcd3ff974761612f468330b273f9b736e",
+                  "halt_bug":  "140b48c1a7059033910134952ede041b0b01568f7ecfcfa9aad73cdfa2699b3a",
+                  "instr_timing":  "12c9a28f8f4fcab72f059824ea2e16a3ebd3c60746a3dd57cb23e77781e8ee2c",
+                  "mem_timing":  "0c2015ccc9e240ef153f684153e2efa0cbe1d61a07ffe585d39f590e4044f491",
+                  "mem_timing_2":  "3f222caef341250ffdddda53c821f842006f9617e0bfae5bdcded54ba57354ab"
+              }
+}

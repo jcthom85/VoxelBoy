@@ -1,5 +1,6 @@
 param(
-    [string]$Device = "emulator-5554",
+    [string]$Device = "",
+    [string]$Avd = "",
     [string]$Prefix = "visual_orbit",
     [int]$WaitSeconds = 36,
     [switch]$SkipBuild,
@@ -7,6 +8,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $romDir = Join-Path $repo "roms"
@@ -80,6 +83,7 @@ function Save-Screenshot {
 Push-Location $repo
 try {
     $adb = Get-AdbPath $repo
+    $Device = Resolve-VoxelBoyDevice $adb $Device $Avd
     if (-not $SkipBuild) {
         & .\gradlew.bat assembleDebug --console=plain
     }

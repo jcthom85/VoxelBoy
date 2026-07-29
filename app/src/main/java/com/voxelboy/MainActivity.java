@@ -135,6 +135,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         runtime = new EmulationRuntime();
+        runtime.setBootRoms(readAsset("bootroms/dmg_boot.bin"), readAsset("bootroms/cgb_boot.bin"));
         renderer = new VoxelBoyRenderer(runtime);
         sceneProfiles = new SceneProfileRepository(this);
 
@@ -243,8 +244,10 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
         setDevMode(false);
-        loadFirstTestRom();
-        handleCommandIntent(getIntent(), true);
+        if (BuildConfig.DEBUG) {
+            loadFirstTestRom();
+            handleCommandIntent(getIntent(), true);
+        }
         handler.post(renderTicker);
         handler.postDelayed(debugTicker, 1000);
     }
@@ -278,8 +281,11 @@ public final class MainActivity extends Activity {
         handleCommandIntent(intent, false);
     }
 
+    // Automation surface for tools/*.ps1. MainActivity is exported, so this stays
+    // out of release builds entirely rather than being a control channel any
+    // installed app could drive.
     private void handleCommandIntent(Intent intent, boolean fromCreate) {
-        if (intent == null) {
+        if (!BuildConfig.DEBUG || intent == null) {
             return;
         }
         if (intent.getBooleanExtra(EXTRA_DEV_MODE, false)) {
@@ -1334,6 +1340,21 @@ public final class MainActivity extends Activity {
                 output.write(buffer, 0, read);
             }
             return output.toByteArray();
+        }
+    }
+
+    private byte[] readAsset(String path) {
+        try (InputStream input = getAssets().open(path);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        } catch (Exception ex) {
+            Log.e(TAG, "Failed to read asset " + path, ex);
+            return null;
         }
     }
 

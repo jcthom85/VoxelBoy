@@ -2,13 +2,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
-#include "GearboyCore.h"
-#include "Memory.h"
-
-bool g_mcp_stdio_mode = false;
+#include "gb.h"
 
 namespace {
 
@@ -25,64 +23,112 @@ constexpr int kSceneIntCount = kSceneHeaderInts
         + (kSceneTilesWide * kSceneTilesHigh * kSceneTileInts)
         + (kSceneSpriteCount * kSceneSpriteInts);
 
-constexpr int kButtonRight = 1 << 0;
-constexpr int kButtonLeft = 1 << 1;
-constexpr int kButtonUp = 1 << 2;
-constexpr int kButtonDown = 1 << 3;
-constexpr int kButtonA = 1 << 4;
-constexpr int kButtonB = 1 << 5;
-constexpr int kButtonSelect = 1 << 6;
-constexpr int kButtonStart = 1 << 7;
+constexpr int kSampleRate = 44100;
+// Interleaved stereo shorts, drained by nativeStepFrame. One frame at 59.73 Hz
+// is ~1476 shorts, so this has generous headroom.
+constexpr size_t kAudioCapacityShorts = 4096;
 
-struct ButtonMapping {
-    int mask;
-    Gameboy_Keys key;
-};
+constexpr int kVramBankSize = 0x2000;
 
-constexpr ButtonMapping kButtonMappings[] = {
-        {kButtonRight, Right_Key},
-        {kButtonLeft, Left_Key},
-        {kButtonUp, Up_Key},
-        {kButtonDown, Down_Key},
-        {kButtonA, A_Key},
-        {kButtonB, B_Key},
-        {kButtonSelect, Select_Key},
-        {kButtonStart, Start_Key},
-};
+// SameBoy's GB_key_mask_t has the same bit order as NativeEmulator's BUTTON_*
+// constants (RIGHT, LEFT, UP, DOWN, A, B, SELECT, START in bits 0..7), so the
+// Java mask is passed through unchanged.
+constexpr int kButtonMaskAll = 0xFF;
 
 struct Emulator {
-    GearboyCore core;
-    std::vector<uint16_t> frame565;
-    std::vector<jint> frameArgb;
+    GB_gameboy_t* gb = nullptr;
+    std::vector<uint32_t> frameArgb;
     std::vector<jint> sceneInts;
     std::vector<int16_t> audio;
+    size_t audioCount = 0;
+    std::vector<uint8_t> bootRomDmg;
+    std::vector<uint8_t> bootRomCgb;
     std::string savePath;
     uint32_t frameCounter = 0;
     int buttons = 0;
     bool loaded = false;
 
-    Emulator() : frame565(kPixelCount), frameArgb(kPixelCount), sceneInts(kSceneIntCount), audio(4096) {
-        core.Init(GB_PIXEL_RGB565);
-        core.SetSGBEnabled(false);
-        core.SetSGBBorder(false);
-        core.SetSoundSampleRate(44100);
-        core.SetSoundMute(false);
-    }
+    Emulator();
+    ~Emulator();
+
+    Emulator(const Emulator&) = delete;
+    Emulator& operator=(const Emulator&) = delete;
 };
 
 Emulator* fromHandle(jlong handle) {
     return reinterpret_cast<Emulator*>(handle);
 }
 
-uint32_t rgb565ToArgb(uint16_t pixel) {
-    uint8_t r5 = static_cast<uint8_t>((pixel >> 11) & 0x1F);
-    uint8_t g6 = static_cast<uint8_t>((pixel >> 5) & 0x3F);
-    uint8_t b5 = static_cast<uint8_t>(pixel & 0x1F);
-    uint8_t r8 = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
-    uint8_t g8 = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
-    uint8_t b8 = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
-    return 0xFF000000u | (static_cast<uint32_t>(r8) << 16)
-           | (static_cast<uint32_t>(g8) << 8) | static_cast<uint32_t>(b8);
+Emulator* emulatorFor(GB_gameboy_t* gb) {
+    return gb == nullptr ? nullptr : static_cast<Emulator*>(GB_get_user_data(gb));
+}
+
+uint32_t rgbEncode(GB_gameboy_t*, uint8_t r, uint8_t g, uint8_t b) {
+    return 0xFF000000u | (static_cast<uint32_t>(r) << 16)
+           | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+}
+
+void audioCallback(GB_gameboy_t* gb, GB_sample_t* sample) {
+    Emulator* emulator = emulatorFor(gb);
+    if (emulator == nullptr || sample == nullptr) {
+        return;
+    }
+    if (emulator->audioCount + 2 > emulator->audio.size()) {
+        return;
+    }
+    emulator->audio[emulator->audioCount++] = sample->left;
+    emulator->audio[emulator->audioCount++] = sample->right;
+}
+
+void bootRomCallback(GB_gameboy_t* gb, GB_boot_rom_t type) {
+    Emulator* emulator = emulatorFor(gb);
+    if (emulator == nullptr) {
+        return;
+    }
+    const std::vector<uint8_t>* rom = nullptr;
+    switch (type) {
+        case GB_BOOT_ROM_DMG:
+        case GB_BOOT_ROM_MGB:
+            rom = &emulator->bootRomDmg;
+            break;
+        case GB_BOOT_ROM_CGB_0:
+        case GB_BOOT_ROM_CGB:
+        case GB_BOOT_ROM_CGB_E:
+        case GB_BOOT_ROM_AGB_0:
+        case GB_BOOT_ROM_AGB:
+            rom = &emulator->bootRomCgb;
+            break;
+        default:
+            // SGB models are never selected by VoxelBoy.
+            return;
+    }
+    if (rom != nullptr && !rom->empty()) {
+        GB_load_boot_rom_from_buffer(gb, rom->data(), rom->size());
+    }
+}
+
+Emulator::Emulator()
+        : frameArgb(kPixelCount),
+          sceneInts(kSceneIntCount),
+          audio(kAudioCapacityShorts) {
+    gb = GB_alloc();
+    GB_init(gb, GB_MODEL_CGB_E);
+    GB_set_user_data(gb, this);
+    GB_set_boot_rom_load_callback(gb, bootRomCallback);
+    GB_set_rgb_encode_callback(gb, rgbEncode);
+    GB_set_pixels_output(gb, frameArgb.data());
+    GB_apu_set_sample_callback(gb, audioCallback);
+    GB_set_sample_rate(gb, kSampleRate);
+    GB_set_palette(gb, &GB_PALETTE_DMG);
+    GB_set_border_mode(gb, GB_BORDER_NEVER);
+}
+
+Emulator::~Emulator() {
+    if (gb != nullptr) {
+        // GB_dealloc calls GB_free internally when the instance is inited.
+        GB_dealloc(gb);
+        gb = nullptr;
+    }
 }
 
 uint32_t averageTileArgb(const Emulator& emulator, int tileX, int tileY) {
@@ -100,7 +146,7 @@ uint32_t averageTileArgb(const Emulator& emulator, int tileX, int tileY) {
             if (x < 0 || x >= kFrameWidth) {
                 continue;
             }
-            uint32_t argb = rgb565ToArgb(emulator.frame565[y * kFrameWidth + x]);
+            uint32_t argb = emulator.frameArgb[y * kFrameWidth + x];
             r += static_cast<int>((argb >> 16) & 0xFF);
             g += static_cast<int>((argb >> 8) & 0xFF);
             b += static_cast<int>(argb & 0xFF);
@@ -114,22 +160,35 @@ uint32_t averageTileArgb(const Emulator& emulator, int tileX, int tileY) {
             | (static_cast<uint32_t>(g / count) << 8) | static_cast<uint32_t>(b / count);
 }
 
+// DMG shade s (0 = lightest) maps to GB_palette_t::colors[3 - s].
+uint32_t dmgShadeArgb(const GB_palette_t& palette, int shade) {
+    const auto& color = palette.colors[3 - (shade & 0x03)];
+    return rgbEncode(nullptr, color.r, color.g, color.b);
+}
+
+uint32_t cgbPaletteArgb(GB_gameboy_t* gb, const uint8_t* paletteData, int paletteIndex, int shade) {
+    int offset = (paletteIndex & 0x07) * 8 + (shade & 0x03) * 2;
+    uint16_t color15 = static_cast<uint16_t>(paletteData[offset] | (paletteData[offset + 1] << 8));
+    return GB_convert_rgb15(gb, color15, false);
+}
+
 void applyButtons(Emulator& emulator, int nextMask) {
-    int changed = emulator.buttons ^ nextMask;
-    if (changed == 0) {
+    int bounded = nextMask & kButtonMaskAll;
+    if (emulator.buttons == bounded) {
         return;
     }
-    for (const ButtonMapping& mapping : kButtonMappings) {
-        if ((changed & mapping.mask) == 0) {
-            continue;
-        }
-        if ((nextMask & mapping.mask) != 0) {
-            emulator.core.KeyPressed(mapping.key);
-        } else {
-            emulator.core.KeyReleased(mapping.key);
-        }
+    emulator.buttons = bounded;
+    GB_set_key_mask(emulator.gb, static_cast<GB_key_mask_t>(bounded));
+}
+
+void saveBatteryIfDirty(Emulator& emulator) {
+    if (!emulator.loaded || emulator.savePath.empty()) {
+        return;
     }
-    emulator.buttons = nextMask;
+    if (GB_save_battery_size(emulator.gb) <= 0) {
+        return;
+    }
+    GB_save_battery(emulator.gb, emulator.savePath.c_str());
 }
 
 }  // namespace
@@ -142,10 +201,26 @@ Java_com_voxelboy_NativeEmulator_nativeCreate(JNIEnv*, jclass) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxelboy_NativeEmulator_nativeDestroy(JNIEnv*, jclass, jlong handle) {
     Emulator* emulator = fromHandle(handle);
-    if (emulator != nullptr && emulator->loaded && !emulator->savePath.empty()) {
-        emulator->core.SaveRam(emulator->savePath.c_str(), true);
+    if (emulator != nullptr) {
+        saveBatteryIfDirty(*emulator);
     }
     delete emulator;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_voxelboy_NativeEmulator_nativeSetBootRom(JNIEnv* env, jclass, jlong handle,
+                                                   jint type, jbyteArray data) {
+    Emulator* emulator = fromHandle(handle);
+    if (emulator == nullptr || data == nullptr) {
+        return;
+    }
+    jsize size = env->GetArrayLength(data);
+    if (size <= 0) {
+        return;
+    }
+    std::vector<uint8_t>& target = type == 0 ? emulator->bootRomDmg : emulator->bootRomCgb;
+    target.resize(static_cast<size_t>(size));
+    env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte*>(target.data()));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -156,9 +231,7 @@ Java_com_voxelboy_NativeEmulator_nativeLoadRom(JNIEnv* env, jclass, jlong handle
         return JNI_FALSE;
     }
 
-    if (emulator->loaded && !emulator->savePath.empty()) {
-        emulator->core.SaveRam(emulator->savePath.c_str(), true);
-    }
+    saveBatteryIfDirty(*emulator);
 
     jsize size = env->GetArrayLength(romBytes);
     if (size <= 0) {
@@ -170,22 +243,24 @@ Java_com_voxelboy_NativeEmulator_nativeLoadRom(JNIEnv* env, jclass, jlong handle
 
     const char* save_path = savePath != nullptr ? env->GetStringUTFChars(savePath, nullptr) : nullptr;
     emulator->savePath = save_path != nullptr ? save_path : "";
-
-    emulator->core.SetSGBEnabled(false);
-    emulator->core.SetSGBBorder(false);
-    bool loaded = emulator->core.LoadROMFromBuffer(rom.data(), size, forceDmg == JNI_TRUE);
-    if (loaded && !emulator->savePath.empty()) {
-        emulator->core.LoadRam(emulator->savePath.c_str(), true);
-    }
-
     if (save_path != nullptr) {
         env->ReleaseStringUTFChars(savePath, save_path);
     }
 
-    emulator->loaded = loaded;
+    GB_load_rom_from_buffer(emulator->gb, rom.data(), static_cast<size_t>(size));
+    // Reset after the ROM is in place; the boot ROM callback fires from here.
+    GB_switch_model_and_reset(emulator->gb, forceDmg == JNI_TRUE ? GB_MODEL_DMG_B : GB_MODEL_CGB_E);
+
+    emulator->loaded = true;
+    if (!emulator->savePath.empty() && GB_save_battery_size(emulator->gb) > 0) {
+        GB_load_battery(emulator->gb, emulator->savePath.c_str());
+    }
+
     emulator->frameCounter = 0;
+    emulator->audioCount = 0;
+    emulator->buttons = -1;
     applyButtons(*emulator, 0);
-    return loaded ? JNI_TRUE : JNI_FALSE;
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -216,16 +291,15 @@ Java_com_voxelboy_NativeEmulator_nativeStepFrame(JNIEnv* env, jclass, jlong hand
         return 0;
     }
 
-    int sampleCount = 0;
-    emulator->core.RunToVBlank(emulator->frame565.data(), emulator->audio.data(), &sampleCount);
+    emulator->audioCount = 0;
+    GB_run_frame(emulator->gb);
     emulator->frameCounter++;
-    jint* out = emulator->frameArgb.data();
-    for (int i = 0; i < kPixelCount; ++i) {
-        out[i] = static_cast<jint>(rgb565ToArgb(emulator->frame565[i]));
-    }
 
-    env->SetIntArrayRegion(pixels, 0, kPixelCount, out);
-    int boundedSampleCount = std::max(0, std::min(sampleCount, static_cast<int>(emulator->audio.size())));
+    env->SetIntArrayRegion(pixels, 0, kPixelCount,
+                           reinterpret_cast<const jint*>(emulator->frameArgb.data()));
+
+    int boundedSampleCount = static_cast<int>(
+            std::min(emulator->audioCount, emulator->audio.size()));
     if (boundedSampleCount > 0) {
         env->SetShortArrayRegion(audio, 0, boundedSampleCount,
                 reinterpret_cast<const jshort*>(emulator->audio.data()));
@@ -244,15 +318,30 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
         return;
     }
     jint* out = emulator->sceneInts.data();
+    GB_gameboy_t* gb = emulator->gb;
 
-    Memory* memory = emulator->core.GetMemory();
-    u8 lcdc = memory->DebugRetrieve(0xFF40);
-    u8 scy = memory->DebugRetrieve(0xFF42);
-    u8 scx = memory->DebugRetrieve(0xFF43);
-    u8 ly = memory->DebugRetrieve(0xFF44);
-    u8 wy = memory->DebugRetrieve(0xFF4A);
-    u8 wx = memory->DebugRetrieve(0xFF4B);
-    bool cgb = emulator->core.IsCGB();
+    size_t vramSize = 0;
+    uint16_t vramBank = 0;
+    const uint8_t* vram = static_cast<const uint8_t*>(
+            GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, &vramSize, &vramBank));
+    const uint8_t* oam = static_cast<const uint8_t*>(
+            GB_get_direct_access(gb, GB_DIRECT_ACCESS_OAM, nullptr, nullptr));
+    const uint8_t* io = static_cast<const uint8_t*>(
+            GB_get_direct_access(gb, GB_DIRECT_ACCESS_IO, nullptr, nullptr));
+    const uint8_t* objPalettes = static_cast<const uint8_t*>(
+            GB_get_direct_access(gb, GB_DIRECT_ACCESS_OBP, nullptr, nullptr));
+    if (vram == nullptr || oam == nullptr || io == nullptr) {
+        return;
+    }
+    bool hasBank1 = vramSize >= static_cast<size_t>(kVramBankSize) * 2;
+
+    uint8_t lcdc = io[GB_IO_LCDC];
+    uint8_t scy = io[GB_IO_SCY];
+    uint8_t scx = io[GB_IO_SCX];
+    uint8_t ly = io[GB_IO_LY];
+    uint8_t wy = io[GB_IO_WY];
+    uint8_t wx = io[GB_IO_WX];
+    bool cgb = GB_is_cgb_in_cgb_mode(gb);
     int bgMapBase = (lcdc & 0x08) != 0 ? 0x9C00 : 0x9800;
 
     out[0] = 1;
@@ -264,7 +353,7 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
     out[6] = wy;
     out[7] = ly;
     out[8] = bgMapBase;
-    out[9] = memory->GetCurrentLCDRAMBank();
+    out[9] = vramBank;
     out[10] = kSceneTilesWide;
     out[11] = kSceneTilesHigh;
     out[12] = static_cast<jint>(emulator->frameCounter);
@@ -278,7 +367,7 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
             int screenX = tx * 8;
             int screenY = ty * 8;
             bool isWindow = windowEnabled && (screenY >= wy) && (screenX >= wx - 7);
-            
+
             int mapCol = 0;
             int mapRow = 0;
             int mapAddr = 0;
@@ -293,9 +382,11 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
                 mapRow = bgY >> 3;
                 mapAddr = bgMapBase + mapRow * 32 + mapCol;
             }
-            
-            u8 tileId = memory->DebugRetrieve(static_cast<u16>(mapAddr));
-            u8 attr = cgb ? memory->ReadCGBLCDRAM(static_cast<u16>(mapAddr), true) : 0;
+
+            int mapOffset = mapAddr - 0x8000;
+            uint8_t tileId = vram[mapOffset];
+            // CGB tile attributes live at the same map offset in VRAM bank 1.
+            uint8_t attr = (cgb && hasBank1) ? vram[kVramBankSize + mapOffset] : 0;
             out[offset++] = tileId;
             out[offset++] = attr;
             out[offset++] = mapCol;
@@ -304,16 +395,14 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
         }
     }
 
-    Video* video = emulator->core.GetVideo();
-    u16 (*cgbSpritePalettes)[8][4][2] = video->GetCGBSpritePalettes();
-    u16* dmgInternalPalette = emulator->core.GetDMGInternalPalette();
+    const GB_palette_t& dmgPalette = GB_PALETTE_DMG;
 
     for (int i = 0; i < kSceneSpriteCount; ++i) {
-        int sprite = 0xFE00 + i * 4;
-        int sprite_y = static_cast<int>(memory->DebugRetrieve(static_cast<u16>(sprite))) - 16;
-        int sprite_x = static_cast<int>(memory->DebugRetrieve(static_cast<u16>(sprite + 1))) - 8;
-        u8 sprite_tile = memory->DebugRetrieve(static_cast<u16>(sprite + 2));
-        u8 sprite_flags = memory->DebugRetrieve(static_cast<u16>(sprite + 3));
+        int sprite = i * 4;
+        int sprite_y = static_cast<int>(oam[sprite]) - 16;
+        int sprite_x = static_cast<int>(oam[sprite + 1]) - 8;
+        uint8_t sprite_tile = oam[sprite + 2];
+        uint8_t sprite_flags = oam[sprite + 3];
 
         out[offset++] = sprite_y;
         out[offset++] = sprite_x;
@@ -323,7 +412,7 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
         int sprite_height = (lcdc & 0x04) != 0 ? 16 : 8;
         int sprite_tile_16 = (sprite_tile & ((sprite_height == 16) ? 0xFE : 0xFF)) << 4;
         int sprite_palette = (sprite_flags & 0x10) != 0 ? 1 : 0;
-        u8 palette = memory->DebugRetrieve(sprite_palette ? 0xFF49 : 0xFF48);
+        uint8_t palette = io[sprite_palette ? GB_IO_OBP1 : GB_IO_OBP0];
         bool xflip = (sprite_flags & 0x20) != 0;
         bool yflip = (sprite_flags & 0x40) != 0;
         bool cgb_tile_bank = (sprite_flags & 0x08) != 0;
@@ -347,16 +436,13 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
                 pixel_y_2 = pixel_y << 1;
             }
 
-            int tile_address = 0x8000 + sprite_tile_16 + pixel_y_2 + tile_offset;
-            u8 byte1 = 0;
-            u8 byte2 = 0;
-            if (cgb && cgb_tile_bank) {
-                byte1 = memory->ReadCGBLCDRAM(tile_address, true);
-                byte2 = memory->ReadCGBLCDRAM(tile_address + 1, true);
-            } else {
-                byte1 = memory->DebugRetrieve(tile_address);
-                byte2 = memory->DebugRetrieve(tile_address + 1);
+            // Objects always address tile data from 0x8000 unsigned.
+            int tileOffset = sprite_tile_16 + pixel_y_2 + tile_offset;
+            if (cgb && hasBank1 && cgb_tile_bank) {
+                tileOffset += kVramBankSize;
             }
+            uint8_t byte1 = vram[tileOffset];
+            uint8_t byte2 = vram[tileOffset + 1];
 
             for (int px = 0; px < 8; ++px) {
                 int shift = xflip ? px : (7 - px);
@@ -364,15 +450,11 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
 
                 if (pixel == 0) {
                     out[offset++] = 0;
+                } else if (cgb && objPalettes != nullptr) {
+                    out[offset++] = static_cast<jint>(cgbPaletteArgb(gb, objPalettes, cgb_tile_pal, pixel));
                 } else {
-                    u16 color565 = 0;
-                    if (cgb) {
-                        color565 = (*cgbSpritePalettes)[cgb_tile_pal][pixel][1];
-                    } else {
-                        u8 colorIndex = (palette >> (pixel << 1)) & 0x03;
-                        color565 = dmgInternalPalette[colorIndex];
-                    }
-                    out[offset++] = static_cast<jint>(rgb565ToArgb(color565));
+                    int shade = (palette >> (pixel << 1)) & 0x03;
+                    out[offset++] = static_cast<jint>(dmgShadeArgb(dmgPalette, shade));
                 }
             }
         }
@@ -384,8 +466,8 @@ Java_com_voxelboy_NativeEmulator_nativeFillSceneData(JNIEnv* env, jclass, jlong 
 extern "C" JNIEXPORT void JNICALL
 Java_com_voxelboy_NativeEmulator_nativeSaveRam(JNIEnv*, jclass, jlong handle) {
     Emulator* emulator = fromHandle(handle);
-    if (emulator != nullptr && emulator->loaded && !emulator->savePath.empty()) {
-        emulator->core.SaveRam(emulator->savePath.c_str(), true);
+    if (emulator != nullptr) {
+        saveBatteryIfDirty(*emulator);
     }
 }
 
@@ -395,12 +477,13 @@ Java_com_voxelboy_NativeEmulator_nativeSaveState(JNIEnv* env, jclass, jlong hand
     if (emulator == nullptr || statePath == nullptr || !emulator->loaded) {
         return JNI_FALSE;
     }
-    const char* state_path = env->GetStringUTFChars(statePath, nullptr);
-    bool saved = state_path != nullptr && emulator->core.SaveState(state_path, -1, false);
-    if (state_path != nullptr) {
-        env->ReleaseStringUTFChars(statePath, state_path);
+    const char* path = env->GetStringUTFChars(statePath, nullptr);
+    if (path == nullptr) {
+        return JNI_FALSE;
     }
-    return saved ? JNI_TRUE : JNI_FALSE;
+    bool ok = GB_save_state(emulator->gb, path) == 0;
+    env->ReleaseStringUTFChars(statePath, path);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -409,13 +492,15 @@ Java_com_voxelboy_NativeEmulator_nativeLoadState(JNIEnv* env, jclass, jlong hand
     if (emulator == nullptr || statePath == nullptr || !emulator->loaded) {
         return JNI_FALSE;
     }
-    const char* state_path = env->GetStringUTFChars(statePath, nullptr);
-    bool loaded = state_path != nullptr && emulator->core.LoadState(state_path, -1, false);
-    if (state_path != nullptr) {
-        env->ReleaseStringUTFChars(statePath, state_path);
+    const char* path = env->GetStringUTFChars(statePath, nullptr);
+    if (path == nullptr) {
+        return JNI_FALSE;
     }
-    if (loaded) {
+    bool ok = GB_load_state(emulator->gb, path) == 0;
+    env->ReleaseStringUTFChars(statePath, path);
+    if (ok) {
+        emulator->buttons = -1;
         applyButtons(*emulator, 0);
     }
-    return loaded ? JNI_TRUE : JNI_FALSE;
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

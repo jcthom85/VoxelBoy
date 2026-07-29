@@ -1,0 +1,31 @@
+VoxelBoy
+Copyright (c) 2026 Jason Thomas. All rights reserved.
+
+This software and its source code are proprietary. No license is granted to
+copy, modify, distribute, sublicense, or create derivative works, except as
+expressly permitted in writing by the copyright holder.
+
+
+Third-party components
+----------------------
+
+VoxelBoy embeds the SameBoy emulation core (Core/ only), copyright (c)
+2015-2026 Lior Halphon, under the Expat (MIT) License. The full license text is
+reproduced in app/src/main/assets/open_source_notices.txt and in
+app/src/main/cpp/third_party/sameboy/LICENSE.
+
+Only SameBoy's Core/ directory is compiled into VoxelBoy. The HexFiend/
+directory is excluded from SameBoy's Expat grant, and files under iOS/ carry an
+additional restriction on distribution through digital marketplaces; neither is
+used by this project.
+
+The bundled boot ROMs (app/src/main/assets/bootroms/) are SameBoy's own
+open-source reimplementations under the same Expat license. They are not
+Nintendo boot ROMs.
+
+
+ROMs
+----
+
+VoxelBoy does not include or distribute Game Boy ROMs, Nintendo BIOS images, or
+copyrighted game assets.

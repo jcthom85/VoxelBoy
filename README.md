@@ -7,7 +7,7 @@ VoxelBoy is an Android phone/tablet Game Boy and Game Boy Color emulator prototy
 - Native Android application, not Wear OS.
 - Portrait-only Game Boy-style shell.
 - Android document picker for user-owned `.gb` and `.gbc` ROMs.
-- Gearboy C++ core behind a small JNI bridge.
+- SameBoy C core behind a small JNI bridge.
 - Touch controls for D-pad, A, B, Start, and Select.
 - SRAM persistence in app-private storage.
 - Matching `.srm` files are auto-copied from the test ROM directory into the active app save path.
@@ -16,14 +16,14 @@ VoxelBoy is an Android phone/tablet Game Boy and Game Boy Color emulator prototy
 - `CAP` also writes the raw 160x144 Game Boy frame as PNG beside the JSON capture.
 - OpenGL ES renderer builds a screen-aligned, slightly angled tile scene with authored profile hooks.
 - Flat floor/water tiles are merged into larger surfaces; raised authored tiles and sprites keep side faces.
-- Gearboy runs on a dedicated 59.7 Hz emulation thread, independently of OpenGL rendering.
-- Gearboy's interleaved stereo PCM is streamed through Android `AudioTrack` at 44.1 kHz.
+- SameBoy runs on a dedicated 59.7 Hz emulation thread, independently of OpenGL rendering.
+- SameBoy's interleaved stereo PCM is streamed through Android `AudioTrack` at 44.1 kHz.
 - Rendering and scene captures consume completed frame/scene snapshots without advancing emulation.
 - ROM profile matcher identifies broad top-down RPG/adventure, side-scroller, and puzzle categories without shipping ROM data.
 
 ## Build
 
-Clone with the Gearboy submodule, or initialize it after cloning:
+Clone with the SameBoy submodule, or initialize it after cloning:
 
 ```powershell
 git clone --recurse-submodules https://github.com/jcthom85/VoxelBoy.git
@@ -49,7 +49,37 @@ Use the running Android emulator, not a USB phone:
 .\tools\run-emulator-test.ps1
 ```
 
-The script targets `emulator-5554`, builds the debug APK, installs it, pushes the Link's Awakening DX ROM companions from `roms/gbc`, runs a simple title/menu input macro, taps `CAP`, pulls the latest JSON capture, and pulls a screenshot.
+The script builds the debug APK, installs it, pushes the Link's Awakening DX ROM companions from `roms/gbc`, runs a simple title/menu input macro, taps `CAP`, pulls the latest JSON capture, and pulls a screenshot.
+
+### Choosing an emulator
+
+Every script in `tools/` resolves the target device by **AVD name**, not by serial, because
+`emulator-5554` / `emulator-5556` are handed out in start order and shift when more than one
+emulator is running. The default AVD is `Medium_Phone_2`.
+
+```powershell
+# Default AVD (Medium_Phone_2)
+.\tools\run-emulator-test.ps1
+
+# A different AVD - spaces and parentheses are fine
+.\tools\run-emulator-test.ps1 -Avd "Medium Phone (2)"
+
+# Or pin an exact serial, which overrides AVD lookup
+.\tools\run-emulator-test.ps1 -Device emulator-5556
+```
+
+Set `VOXELBOY_AVD` to change the default without editing the scripts. If the requested AVD is not
+running, the script fails with the list of AVDs that are.
+
+> **Staging ROMs by hand:** push into the app-private path rather than
+> `/sdcard/Android/data/com.voxelboy/files/roms`. A directory created there by `adb shell mkdir` is
+> owned by `shell`, and the app gets `Permission denied` when it scans. Use:
+>
+> ```powershell
+> adb push game.gb /data/local/tmp/game.gb
+> adb shell run-as com.voxelboy mkdir -p files/roms
+> adb shell "run-as com.voxelboy sh -c 'cat /data/local/tmp/game.gb > files/roms/game.gb'"
+> ```
 
 Useful variants:
 
@@ -58,7 +88,7 @@ Useful variants:
 .\tools\run-emulator-test.ps1 -SaveState $true -CaptureScene $false
 ```
 
-The first command verifies autoload without advancing input. The second creates a Gearboy-compatible state from the current emulator scene using the app's `SAVE` button.
+The first command verifies autoload without advancing input. The second creates a SameBoy-compatible state from the current emulator scene using the app's `SAVE` button.
 
 ROM companions are pushed into:
 
@@ -96,6 +126,51 @@ Compatible states saved by VoxelBoy are stored under:
 ```text
 /sdcard/Android/data/com.voxelboy/files/states
 ```
+
+## Tests
+
+### Unit tests
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest
+```
+
+Plain JVM tests (no Robolectric, no AndroidX) covering `SceneDecision` role resolution, `RomInfo`
+header parsing, `ProfileMatcher`, and the `SceneProfile` JSON round-trip.
+
+### Emulation accuracy gate
+
+```powershell
+.\tools\accuracy-test.ps1
+```
+
+Runs blargg's hardware test ROMs from `app/src/test/roms/blargg/` in the app, waits for each result
+screen to settle, captures the raw 160x144 framebuffer, and compares it byte-for-byte against the
+goldens in `app/src/test/goldens/blargg/`. Exits non-zero on any mismatch and writes
+`<test>.actual.png` next to the golden that failed.
+
+This works because a settled blargg screen is deterministic — the same ROM produces a byte-identical
+framebuffer regardless of device or elapsed frame count.
+
+| Test | Covers |
+| --- | --- |
+| `cpu_instrs` | All SM83 instructions (11 subtests) |
+| `instr_timing` | Instruction cycle timing |
+| `mem_timing` | Memory read/write/modify timing |
+| `mem_timing_2` | Memory timing, second variant |
+| `halt_bug` | The HALT instruction hardware bug |
+
+SameBoy v1.0.3 passes all five. Baseline hashes are recorded in
+`app/src/test/accuracy-baseline.json`.
+
+```powershell
+.\tools\accuracy-test.ps1 -Tests cpu_instrs,halt_bug   # subset
+.\tools\accuracy-test.ps1 -SkipBuild -SkipInstall      # reuse installed APK
+.\tools\accuracy-test.ps1 -UpdateGoldens               # re-record after an intended change
+```
+
+Re-record goldens **only** when a change is intentional, and eyeball the PNGs afterwards — a golden
+that captures a failing screen makes the gate meaningless.
 
 ## Deterministic Tetris Regression
 
@@ -135,7 +210,25 @@ Current authored profiles:
 
 ## Legal Notes
 
-Gearboy is GPLv3. Distributing VoxelBoy APKs means complying with GPLv3 source and license obligations.
+VoxelBoy itself is proprietary; see `LICENSE`.
+
+The emulation core is [SameBoy](https://github.com/LIJI32/SameBoy) (Expat/MIT), pinned to `v1.0.3`.
+Only SameBoy's `Core/` directory is compiled: `HexFiend/` is excluded from SameBoy's Expat grant,
+and files under `iOS/` carry an extra restriction on distribution through digital marketplaces.
+Neither is used here, so the shipped binary is plain Expat with attribution only.
+
+The boot ROMs in `app/src/main/assets/bootroms/` are SameBoy's own open-source reimplementations
+under the same license — **not** Nintendo boot ROMs.
+
+| File | SHA-256 |
+| --- | --- |
+| `dmg_boot.bin` | `6f64da4cecd7e54e2f928eb3e3ba7810a7a567d0d247cc71737d1771e073a916` |
+| `cgb_boot.bin` | `f767b8e7e510a255f81328c89dba6e0c996b370e1bc86aebb8584a7da47a5bba` |
+
+They were taken from the official `sameboy_winsdl_v1.0.3.zip` release artifact. To rebuild them from
+source instead, install [RGBDS](https://rgbds.gbdev.io/) and run `make bootroms` in the SameBoy
+submodule, then copy `build/bin/BootROMs/{dmg,cgb}_boot.bin` into the assets directory. RGBDS is
+deliberately **not** a Gradle build dependency.
 
 VoxelBoy does not include ROMs, BIOS files, or commercial game assets. Use ROMs you own.
 

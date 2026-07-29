@@ -43,6 +43,14 @@ final class EmulationRuntime implements AutoCloseable {
         emulationThread.start();
     }
 
+    /** Must be called before {@link #loadRom}; the core requires a boot ROM to start. */
+    void setBootRoms(byte[] dmg, byte[] cgb) {
+        synchronized (emulatorLock) {
+            emulator.setBootRom(NativeEmulator.BOOT_ROM_DMG, dmg);
+            emulator.setBootRom(NativeEmulator.BOOT_ROM_CGB, cgb);
+        }
+    }
+
     boolean loadRom(byte[] rom, boolean forceDmg, String savePath) {
         boolean loaded;
         synchronized (emulatorLock) {

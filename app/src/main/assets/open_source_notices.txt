@@ -1,4 +1,40 @@
-VoxelBoy includes Gearboy, licensed under GPLv3.
+VoxelBoy — Open Source Notices
+==============================
 
-Gearboy source and license are included under app/src/main/cpp/third_party/gearboy.
-VoxelBoy does not include ROMs, BIOS files, or copyrighted game assets.
+SameBoy
+-------
+VoxelBoy embeds the SameBoy emulation core (Core/ only), by Lior Halphon.
+Homepage: https://github.com/LIJI32/SameBoy
+
+The bundled Game Boy and Game Boy Color boot ROMs
+(assets/bootroms/dmg_boot.bin and assets/bootroms/cgb_boot.bin) are SameBoy's
+own open-source reimplementations, distributed under the same license. They are
+not Nintendo boot ROMs.
+
+Expat License
+
+Copyright (c) 2015-2026 Lior Halphon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+ROMs and game assets
+--------------------
+VoxelBoy does not include, distribute, or link to Game Boy ROMs, Nintendo BIOS
+images, or copyrighted game assets. Use software you own.

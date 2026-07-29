@@ -2,11 +2,14 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[a-z0-9][a-z0-9-]*$')]
     [string]$Name,
-    [string]$Device = "emulator-5554",
+    [string]$Device = "",
+    [string]$Avd = "",
     [switch]$Capture
 )
 
 $ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $adb = "adb"
 $localProperties = Join-Path $repo "local.properties"
@@ -18,6 +21,8 @@ if (Test-Path $localProperties) {
         if (Test-Path $candidate) { $adb = $candidate }
     }
 }
+
+$Device = Resolve-VoxelBoyDevice $adb $Device $Avd
 
 $remoteRoot = "/sdcard/Android/data/com.voxelboy/files"
 $remoteState = "$remoteRoot/states/Tetris_W_V1.1_.state"

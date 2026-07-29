@@ -1,5 +1,6 @@
 param(
-    [string]$Device = "emulator-5554",
+    [string]$Device = "",
+    [string]$Avd = "",
     [string]$Prefix = "tetris_state",
     [switch]$SkipBuild,
     [switch]$SkipInstall,
@@ -10,6 +11,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
 $romDir = Join-Path $repo "roms"
@@ -145,6 +148,7 @@ function Invoke-Keys {
 Push-Location $repo
 try {
     $adb = Get-AdbPath $repo
+    $Device = Resolve-VoxelBoyDevice $adb $Device $Avd
     if (-not $SkipBuild) {
         & .\gradlew.bat assembleDebug --console=plain
     }

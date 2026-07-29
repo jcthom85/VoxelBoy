@@ -12,6 +12,7 @@ final class NativeEmulator implements AutoCloseable {
     static final int SCENE_INT_COUNT = SCENE_HEADER_INTS
             + SCENE_TILES_WIDE * SCENE_TILES_HIGH * SCENE_TILE_INTS
             + SCENE_SPRITE_COUNT * SCENE_SPRITE_INTS;
+    // Bit order matches SameBoy's GB_key_mask_t, so the mask is passed through unchanged.
     static final int BUTTON_RIGHT = 1;
     static final int BUTTON_LEFT = 1 << 1;
     static final int BUTTON_UP = 1 << 2;
@@ -20,6 +21,9 @@ final class NativeEmulator implements AutoCloseable {
     static final int BUTTON_B = 1 << 5;
     static final int BUTTON_SELECT = 1 << 6;
     static final int BUTTON_START = 1 << 7;
+
+    static final int BOOT_ROM_DMG = 0;
+    static final int BOOT_ROM_CGB = 1;
 
     private long handle;
 
@@ -31,6 +35,14 @@ final class NativeEmulator implements AutoCloseable {
         handle = nativeCreate();
         if (handle == 0L) {
             throw new IllegalStateException("Failed to create emulator");
+        }
+    }
+
+    /** Must be called before {@link #loadRom}; the core requires a boot ROM to start. */
+    synchronized void setBootRom(int type, byte[] data) {
+        ensureOpen();
+        if (data != null && data.length > 0) {
+            nativeSetBootRom(handle, type, data);
         }
     }
 
@@ -100,6 +112,7 @@ final class NativeEmulator implements AutoCloseable {
 
     private static native long nativeCreate();
     private static native void nativeDestroy(long handle);
+    private static native void nativeSetBootRom(long handle, int type, byte[] data);
     private static native boolean nativeLoadRom(long handle, byte[] rom, boolean forceDmg, String savePath);
     private static native boolean nativeIsRomLoaded(long handle);
     private static native void nativeSetButtons(long handle, int buttonMask);

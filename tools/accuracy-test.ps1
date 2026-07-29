@@ -1,0 +1,210 @@
+# Emulation accuracy gate.
+#
+# Runs each blargg hardware test ROM in the app, waits for its result screen to
+# settle, captures the raw 160x144 framebuffer, and compares it byte-for-byte
+# against a committed golden PNG.
+#
+# This works because a settled blargg screen is deterministic: the same ROM
+# produces an identical framebuffer regardless of which emulator it ran on or
+# how many frames elapsed before capture.
+#
+#   .\tools\accuracy-test.ps1                    # run the gate
+#   .\tools\accuracy-test.ps1 -UpdateGoldens     # re-record goldens + baseline
+#   .\tools\accuracy-test.ps1 -SkipBuild -SkipInstall
+#   .\tools\accuracy-test.ps1 -Avd "Medium Phone (2)"
+#   .\tools\accuracy-test.ps1 -Tests cpu_instrs,halt_bug
+
+param(
+    [string]$Device = "",
+    [string]$Avd = "",
+    [switch]$SkipBuild,
+    [switch]$SkipInstall,
+    [switch]$UpdateGoldens,
+    [string[]]$Tests = @()
+)
+
+$ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
+
+$repo = Resolve-Path (Join-Path $PSScriptRoot "..")
+$romRoot = Join-Path $repo "app\src\test\roms\blargg"
+$goldenRoot = Join-Path $repo "app\src\test\goldens\blargg"
+$baselinePath = Join-Path $repo "app\src\test\accuracy-baseline.json"
+$remoteCaptureDir = "/sdcard/Android/data/com.voxelboy/files/captures"
+$pkg = "com.voxelboy"
+
+# WaitSeconds must comfortably exceed the time the ROM needs to finish and
+# settle. cpu_instrs runs 11 subtests and is by far the slowest.
+$suite = @(
+    @{ Name = "cpu_instrs";    Rom = "cpu_instrs.gb";    WaitSeconds = 60 },
+    @{ Name = "instr_timing";  Rom = "instr_timing.gb";  WaitSeconds = 20 },
+    @{ Name = "mem_timing";    Rom = "mem_timing.gb";    WaitSeconds = 25 },
+    @{ Name = "mem_timing_2";  Rom = "mem_timing_2.gb";  WaitSeconds = 25 },
+    @{ Name = "halt_bug";      Rom = "halt_bug.gb";      WaitSeconds = 20 }
+)
+
+if ($Tests.Count -gt 0) {
+    $suite = $suite | Where-Object { $Tests -contains $_.Name }
+    if (-not $suite) { throw "No matching tests. Known: cpu_instrs, instr_timing, mem_timing, mem_timing_2, halt_bug" }
+}
+
+# adb writes progress to stderr, which PowerShell 5.1 turns into a terminating
+# error under ErrorActionPreference=Stop. Run native adb calls with Continue and
+# check results explicitly instead.
+function Invoke-Adb {
+    param([string]$AdbPath, [Parameter(ValueFromRemainingArguments = $true)][string[]]$AdbArgs)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $AdbPath @AdbArgs 2>&1
+        return (($output | ForEach-Object { $_.ToString() }) -join "`n")
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Get-AdbPath {
+    param([string]$RepoPath)
+    $candidates = @()
+    $localProperties = Join-Path $RepoPath "local.properties"
+    if (Test-Path $localProperties) {
+        $sdkLine = Get-Content $localProperties | Where-Object { $_ -like "sdk.dir=*" } | Select-Object -First 1
+        if ($sdkLine) {
+            $sdkDir = $sdkLine.Substring("sdk.dir=".Length).Replace("\:", ":").Replace("\\", "\")
+            $candidates += (Join-Path $sdkDir "platform-tools\adb.exe")
+        }
+    }
+    if ($env:ANDROID_HOME)     { $candidates += (Join-Path $env:ANDROID_HOME "platform-tools\adb.exe") }
+    if ($env:ANDROID_SDK_ROOT) { $candidates += (Join-Path $env:ANDROID_SDK_ROOT "platform-tools\adb.exe") }
+    $candidates += (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe")
+    foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+    return "adb"
+}
+
+# Stage through /data/local/tmp and copy in via run-as. Pushing straight to
+# /sdcard/Android/data/<pkg>/files creates shell-owned directories that the app
+# cannot traverse, which surfaces as "No ROM found".
+function Set-SingleRom {
+    param([string]$AdbPath, [string]$Serial, [string]$LocalRom, [string]$RemoteName)
+    Invoke-Adb $AdbPath -s $Serial push $LocalRom "/data/local/tmp/$RemoteName" | Out-Null
+    Invoke-Adb $AdbPath -s $Serial shell run-as $pkg mkdir -p files/roms | Out-Null
+    Invoke-Adb $AdbPath -s $Serial shell "run-as $pkg sh -c 'rm -f files/roms/*'" | Out-Null
+    Invoke-Adb $AdbPath -s $Serial shell "run-as $pkg sh -c 'cat /data/local/tmp/$RemoteName > files/roms/$RemoteName'" | Out-Null
+    Invoke-Adb $AdbPath -s $Serial shell rm -f "/data/local/tmp/$RemoteName" | Out-Null
+}
+
+function Get-LatestCapturePng {
+    param([string]$AdbPath, [string]$Serial, [string]$Destination)
+    $latest = (Invoke-Adb $AdbPath -s $Serial shell "ls -t $remoteCaptureDir/*.png 2>/dev/null | head -n 1").Trim()
+    if (-not $latest -or $latest -match "No such file") { return $false }
+    Invoke-Adb $AdbPath -s $Serial pull $latest $Destination | Out-Null
+    return (Test-Path $Destination)
+}
+
+Push-Location $repo
+try {
+    $adb = Get-AdbPath $repo
+    $Device = Resolve-VoxelBoyDevice $adb $Device $Avd
+
+    if (-not $SkipBuild) {
+        & .\gradlew.bat :app:assembleDebug --console=plain
+        if ($LASTEXITCODE -ne 0) { throw "assembleDebug failed with exit code $LASTEXITCODE" }
+    }
+    Invoke-Adb $adb -s $Device wait-for-device | Out-Null
+    if (-not $SkipInstall) {
+        $installOut = Invoke-Adb $adb -s $Device install -r -t "app/build/outputs/apk/debug/app-debug.apk"
+        if ($installOut -notmatch "Success") { throw "install failed: $installOut" }
+    }
+
+    New-Item -ItemType Directory -Force -Path $goldenRoot | Out-Null
+    $scratch = Join-Path $env:TEMP "voxelboy-accuracy"
+    New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+
+    $results = @()
+    foreach ($test in $suite) {
+        $name = $test.Name
+        $localRom = Join-Path $romRoot $test.Rom
+        if (-not (Test-Path $localRom)) { throw "Missing test ROM: $localRom" }
+
+        Write-Host ""
+        Write-Host "=== $name ===" -ForegroundColor Cyan
+
+        Invoke-Adb $adb -s $Device shell am force-stop $pkg | Out-Null
+        Invoke-Adb $adb -s $Device shell rm -rf $remoteCaptureDir | Out-Null
+        Set-SingleRom $adb $Device $localRom $test.Rom
+
+        Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" | Out-Null
+        Write-Host "  running for $($test.WaitSeconds)s..."
+        Start-Sleep -Seconds $test.WaitSeconds
+
+        Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" --ez voxelboy.captureScene true | Out-Null
+        Start-Sleep -Seconds 4
+
+        $actual = Join-Path $scratch "$name.png"
+        if (Test-Path $actual) { Remove-Item $actual -Force }
+        if (-not (Get-LatestCapturePng $adb $Device $actual)) {
+            Write-Host "  ERROR: no capture produced (did the ROM load?)" -ForegroundColor Red
+            $results += @{ Name = $name; Status = "error"; Sha = "" }
+            continue
+        }
+
+        $sha = (Get-FileHash $actual -Algorithm SHA256).Hash.ToLowerInvariant()
+        $golden = Join-Path $goldenRoot "$name.png"
+
+        if ($UpdateGoldens) {
+            Copy-Item $actual $golden -Force
+            Write-Host "  recorded golden ($sha)" -ForegroundColor Yellow
+            $results += @{ Name = $name; Status = "recorded"; Sha = $sha }
+        }
+        elseif (-not (Test-Path $golden)) {
+            Write-Host "  NO GOLDEN. Run with -UpdateGoldens to record. ($sha)" -ForegroundColor Red
+            $results += @{ Name = $name; Status = "missing-golden"; Sha = $sha }
+        }
+        else {
+            $goldenSha = (Get-FileHash $golden -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($sha -eq $goldenSha) {
+                Write-Host "  PASS" -ForegroundColor Green
+                $results += @{ Name = $name; Status = "pass"; Sha = $sha }
+            } else {
+                $failCopy = Join-Path $goldenRoot "$name.actual.png"
+                Copy-Item $actual $failCopy -Force
+                Write-Host "  FAIL - framebuffer differs from golden" -ForegroundColor Red
+                Write-Host "    expected $goldenSha"
+                Write-Host "    actual   $sha"
+                Write-Host "    wrote    $failCopy"
+                $results += @{ Name = $name; Status = "fail"; Sha = $sha }
+            }
+        }
+    }
+
+    if ($UpdateGoldens) {
+        $baseline = [ordered]@{
+            description = "SHA-256 of the settled 160x144 framebuffer for each blargg test ROM."
+            core        = "SameBoy v1.0.3"
+            recorded    = (Get-Date -Format "yyyy-MM-dd")
+            tests       = [ordered]@{}
+        }
+        foreach ($r in ($results | Sort-Object { $_.Name })) { $baseline.tests[$r.Name] = $r.Sha }
+        ($baseline | ConvertTo-Json -Depth 5) | Set-Content -Path $baselinePath -Encoding utf8
+        Write-Host ""
+        Write-Host "Baseline written to $baselinePath" -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    Write-Host "=== SUMMARY ===" -ForegroundColor Cyan
+    foreach ($r in $results) { "{0,-16} {1}" -f $r.Name, $r.Status | Write-Host }
+
+    $bad = @($results | Where-Object { $_.Status -in @("fail", "error", "missing-golden") })
+    if ($bad.Count -gt 0) {
+        Write-Host ""
+        Write-Host "$($bad.Count) of $($results.Count) failed." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host ""
+    Write-Host "All $($results.Count) passed." -ForegroundColor Green
+}
+finally {
+    Pop-Location
+}
