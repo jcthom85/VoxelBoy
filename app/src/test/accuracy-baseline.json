@@ -3,9 +3,16 @@
     "core":  "SameBoy v1.0.3",
     "recorded":  "2026-07-29",
     "tests":  {
+                  "cgb_acid2":  "de74c97b7dab422ebe7fcd7552355e9e41c65d875e2765bb878ccae875d34973",
                   "cpu_instrs":  "085aeb04aa0382e53569445e6a06e53fcd3ff974761612f468330b273f9b736e",
+                  "dmg_acid2":  "f908b8ce864232201a91c2702fa42d6007ff8a8d67f70f759f9c926e9549d98c",
                   "halt_bug":  "140b48c1a7059033910134952ede041b0b01568f7ecfcfa9aad73cdfa2699b3a",
                   "instr_timing":  "12c9a28f8f4fcab72f059824ea2e16a3ebd3c60746a3dd57cb23e77781e8ee2c",
+                  "m3_bgp_change":  "072bd28f07c2cb3b2b76ba351c5d0fc30c1e1b194c654b26a063d6bdfb12dd1f",
+                  "m3_lcdc_win_en_change_multiple":  "c8fe73bb5132065a61027c7b5c4a99d5432e9aa9961a0ae9814c487390bcc70a",
+                  "m3_scy_change":  "d60b7eef0730bed83b5bc9427250fb55092e91abb152957c53761f5453a732d7",
+                  "m3_window_timing":  "875fa760aedf7bd136c43fc86ad4df5bc743d8c0bdd2e418c5f0a280a78cad53",
+                  "m3_wx_4_change":  "e8ff8ceb743e9c3badf52ac45604a57aac96c317b3638a546c85118f2e57950f",
                   "mem_timing":  "0c2015ccc9e240ef153f684153e2efa0cbe1d61a07ffe585d39f590e4044f491",
                   "mem_timing_2":  "3f222caef341250ffdddda53c821f842006f9617e0bfae5bdcded54ba57354ab"
               }

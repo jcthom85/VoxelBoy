@@ -23,6 +23,34 @@ aggregated distribution.
 
 `mem_timing_2.gb` is renamed from `mem_timing-2/mem_timing.gb` to avoid a basename collision.
 
+## acid2/
+
+Matt Currie's acid2 PPU tests. Each renders a single reference image exercising background, window
+and objects together (8x8 and 8x16, X/Y flips, priority, palettes), and `cgb-acid2` additionally
+covers VRAM bank 1 and CGB tile attributes.
+
+| File | Upstream |
+| --- | --- |
+| `dmg-acid2.gb` | https://github.com/mattcurrie/dmg-acid2 (MIT) |
+| `cgb-acid2.gbc` | https://github.com/mattcurrie/cgb-acid2 (MIT) |
+
+Verified against the upstream reference images: `cgb-acid2` matches pixel-for-pixel; `dmg-acid2`
+matches in shade structure for all 23040 pixels, differing only in palette.
+
+## mealybug/
+
+A subset of Matt Currie's mealybug-tearoom-tests (MIT), chosen because they write PPU registers
+**mid-scanline**. Sampling registers once per frame cannot represent these correctly, which is why
+scene extraction captures registers per scanline.
+
+| File | Writes mid-frame |
+| --- | --- |
+| `m3_window_timing.gb` | Window enable/position |
+| `m3_wx_4_change.gb` | `WX` |
+| `m3_scy_change.gb` | `SCY` |
+| `m3_bgp_change.gb` | `BGP` |
+| `m3_lcdc_win_en_change_multiple.gb` | `LCDC` window-enable, repeatedly |
+
 ## What is deliberately not here
 
 - **Game ROMs.** VoxelBoy ships no commercial software. See the repository `LICENSE`.

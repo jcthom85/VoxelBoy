@@ -28,8 +28,8 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "VoxelBoyDevice.ps1")
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot "..")
-$romRoot = Join-Path $repo "app\src\test\roms\blargg"
-$goldenRoot = Join-Path $repo "app\src\test\goldens\blargg"
+$romRoot = Join-Path $repo "app\src\test\roms"
+$goldenRoot = Join-Path $repo "app\src\test\goldens"
 $baselinePath = Join-Path $repo "app\src\test\accuracy-baseline.json"
 $remoteCaptureDir = "/sdcard/Android/data/com.voxelboy/files/captures"
 $pkg = "com.voxelboy"
@@ -37,16 +37,32 @@ $pkg = "com.voxelboy"
 # WaitSeconds must comfortably exceed the time the ROM needs to finish and
 # settle. cpu_instrs runs 11 subtests and is by far the slowest.
 $suite = @(
-    @{ Name = "cpu_instrs";    Rom = "cpu_instrs.gb";    WaitSeconds = 60 },
-    @{ Name = "instr_timing";  Rom = "instr_timing.gb";  WaitSeconds = 20 },
-    @{ Name = "mem_timing";    Rom = "mem_timing.gb";    WaitSeconds = 25 },
-    @{ Name = "mem_timing_2";  Rom = "mem_timing_2.gb";  WaitSeconds = 25 },
-    @{ Name = "halt_bug";      Rom = "halt_bug.gb";      WaitSeconds = 20 }
+    # CPU / timing correctness.
+    @{ Name = "cpu_instrs";    Rom = "blargg\cpu_instrs.gb";    WaitSeconds = 60 },
+    @{ Name = "instr_timing";  Rom = "blargg\instr_timing.gb";  WaitSeconds = 20 },
+    @{ Name = "mem_timing";    Rom = "blargg\mem_timing.gb";    WaitSeconds = 25 },
+    @{ Name = "mem_timing_2";  Rom = "blargg\mem_timing_2.gb";  WaitSeconds = 25 },
+    @{ Name = "halt_bug";      Rom = "blargg\halt_bug.gb";      WaitSeconds = 20 },
+
+    # PPU rendering: background, window and objects together. These double as
+    # the fixtures for scene-extraction work, since they exercise everything
+    # nativeFillSceneData has to read.
+    @{ Name = "dmg_acid2";     Rom = "acid2\dmg-acid2.gb";      WaitSeconds = 12 },
+    @{ Name = "cgb_acid2";     Rom = "acid2\cgb-acid2.gbc";     WaitSeconds = 12 },
+
+    # Mid-frame register writes - the reason scene extraction needs per-scanline
+    # register capture rather than one sample per frame.
+    @{ Name = "m3_window_timing";  Rom = "mealybug\m3_window_timing.gb";  WaitSeconds = 12 },
+    @{ Name = "m3_wx_4_change";    Rom = "mealybug\m3_wx_4_change.gb";    WaitSeconds = 12 },
+    @{ Name = "m3_scy_change";     Rom = "mealybug\m3_scy_change.gb";     WaitSeconds = 12 },
+    @{ Name = "m3_bgp_change";     Rom = "mealybug\m3_bgp_change.gb";     WaitSeconds = 12 },
+    @{ Name = "m3_lcdc_win_en_change_multiple"; Rom = "mealybug\m3_lcdc_win_en_change_multiple.gb"; WaitSeconds = 12 }
 )
 
 if ($Tests.Count -gt 0) {
-    $suite = $suite | Where-Object { $Tests -contains $_.Name }
-    if (-not $suite) { throw "No matching tests. Known: cpu_instrs, instr_timing, mem_timing, mem_timing_2, halt_bug" }
+    $known = ($suite | ForEach-Object { $_.Name }) -join ", "
+    $suite = @($suite | Where-Object { $Tests -contains $_.Name })
+    if ($suite.Count -eq 0) { throw "No matching tests. Known: $known" }
 }
 
 # adb writes progress to stderr, which PowerShell 5.1 turns into a terminating
@@ -127,13 +143,15 @@ try {
         $name = $test.Name
         $localRom = Join-Path $romRoot $test.Rom
         if (-not (Test-Path $localRom)) { throw "Missing test ROM: $localRom" }
+        # Suite paths are namespaced by directory; on-device it must be a bare filename.
+        $remoteName = Split-Path $test.Rom -Leaf
 
         Write-Host ""
         Write-Host "=== $name ===" -ForegroundColor Cyan
 
         Invoke-Adb $adb -s $Device shell am force-stop $pkg | Out-Null
         Invoke-Adb $adb -s $Device shell rm -rf $remoteCaptureDir | Out-Null
-        Set-SingleRom $adb $Device $localRom $test.Rom
+        Set-SingleRom $adb $Device $localRom $remoteName
 
         Invoke-Adb $adb -s $Device shell am start -n "$pkg/.MainActivity" | Out-Null
         Write-Host "  running for $($test.WaitSeconds)s..."

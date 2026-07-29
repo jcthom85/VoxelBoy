@@ -159,9 +159,24 @@ framebuffer regardless of device or elapsed frame count.
 | `mem_timing` | Memory read/write/modify timing |
 | `mem_timing_2` | Memory timing, second variant |
 | `halt_bug` | The HALT instruction hardware bug |
+| `dmg_acid2` | DMG PPU: background, window, objects, 8x16, flips, priority |
+| `cgb_acid2` | CGB PPU: VRAM bank 1, tile attributes, palettes, priority |
+| `m3_window_timing` | Window enable/position timing mid-scanline |
+| `m3_wx_4_change` | WX written mid-scanline |
+| `m3_scy_change` | SCY written mid-scanline |
+| `m3_bgp_change` | BGP written mid-scanline |
+| `m3_lcdc_win_en_change_multiple` | Window toggled repeatedly mid-frame |
 
-SameBoy v1.0.3 passes all five. Baseline hashes are recorded in
+SameBoy v1.0.3 passes all twelve. Baseline hashes are in
 `app/src/test/accuracy-baseline.json`.
+
+Both acid2 ROMs were additionally checked against their upstream reference images:
+`cgb_acid2` matches pixel-for-pixel, and `dmg_acid2` matches in shade structure (identical shade
+index for all 23040 pixels; only the palette differs, since VoxelBoy renders DMG with SameBoy's
+green `GB_PALETTE_DMG` rather than grayscale).
+
+The acid2 and mealybug ROMs are also the fixtures for scene-extraction work: they exercise
+everything `nativeFillSceneData` has to read, including mid-frame register writes.
 
 ```powershell
 .\tools\accuracy-test.ps1 -Tests cpu_instrs,halt_bug   # subset
