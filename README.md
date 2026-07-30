@@ -276,11 +276,40 @@ deliberately **not** a Gradle build dependency.
 
 VoxelBoy does not include ROMs, BIOS files, or commercial game assets. Use ROMs you own.
 
+## Scene Interpretation
+
+Scene interpretation is resolved once per frame and is authoritative for rendering.
+
+- `SceneModel` turns one frame of raw scene data into a single semantic description - role, height,
+  visibility - before any geometry exists. The renderer consumes it and interprets nothing itself.
+  Tiles are keyed by `TileKey`, never by the raw tilemap byte.
+- `SceneState` recognises **named screens** from that resolved frame. A profile declares match rules
+  over tile keys at coordinates, key counts within a region, window presence and visible sprite
+  count, combined with `all` / `any` / `not`. Precedence is explicit `priority`, then declaration
+  order. Matching is stateless by design: the regression harness restores save states at arbitrary
+  frames, so a decision that depended on preceding frames would render the same frame two ways.
+- A matched state may `apply` presentation - enable or disable named regions and placed models, and
+  override camera fields. Rules and apply blocks are compiled once with the profile; the render path
+  only does map lookups.
+- Presentation is entirely profile-driven. Connected-block styling is declared per tile-model name
+  under `connectedBlockStyles`; the renderer contains no game-specific names or branches.
+- Authored scenery is cached and rebuilt only when the profile, active state, pan offset or viewport
+  changes. Camera yaw, pitch and depth lift are excluded - they reach the screen through the MVP and
+  view matrices, not vertex data.
+
+The Tetris profile is the reference, authored entirely from captured scene data. It recognises
+`startup`, `game-type-menu`, `continue-menu`, `gameplay`, `tall-stack`, `pause` and `game-over`.
+
 ## Next Milestone
 
-The next major step is stabilizing scene interpretation and finishing Tetris as the reference profile:
+Tetris is authored by hand, but hand-authoring every game does not scale, and inferring tile
+semantics from behaviour is the point of the project. The next step is to find how much of the
+Tetris profile the system can derive on its own:
 
-1. Resolve each tile into one semantic role before geometry generation.
-2. Add named states for startup, gameplay, tall stack, line clear, pause, game over, and continue.
-3. Use regression captures to repair text, overlays, camera framing, lighting, and occlusion.
-4. Cache static profile geometry and update only dynamic tile and sprite meshes each frame.
+1. Author a second game (Dr. Mario is the closest structural cousin) and record which parts of the
+   profile schema turn out to be genuinely generic and which were shaped by Tetris alone.
+2. Promote the rules that recur into inference. Two candidates found while authoring Tetris: a
+   screen with no sprites and no scrolling is a static text panel, and settled pieces are background
+   tilemap while falling pieces are OAM sprites.
+3. Capture `line-clear`. Frame-stepped input exists (`tools/drive-tetris.ps1`), but reaching a line
+   clear needs rotation-aware placement search - see the header of `tools/fill-bottom-row.ps1`.
