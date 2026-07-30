@@ -300,16 +300,24 @@ Scene interpretation is resolved once per frame and is authoritative for renderi
 The Tetris profile is the reference, authored entirely from captured scene data. It recognises
 `startup`, `game-type-menu`, `continue-menu`, `gameplay`, `tall-stack`, `pause` and `game-over`.
 
+Dr. Mario is authored as a second profile, to test that the schema is generic rather than shaped by
+Tetris. It carried over without renderer changes to a game with an 8x15 bottle rather than a 10x16
+well, three colours of settled piece rather than one, and signed tile addressing - which puts its
+tiles, including the same font glyphs, at completely different `TileKey` values.
+
 ## Next Milestone
 
-Tetris is authored by hand, but hand-authoring every game does not scale, and inferring tile
-semantics from behaviour is the point of the project. The next step is to find how much of the
-Tetris profile the system can derive on its own:
+Both profiles are authored entirely by hand. That does not scale to a catalogue, and inferring tile
+semantics from behaviour is the point of the project. The next step is to derive what is currently
+written out:
 
-1. Author a second game (Dr. Mario is the closest structural cousin) and record which parts of the
-   profile schema turn out to be genuinely generic and which were shaped by Tetris alone.
-2. Promote the rules that recur into inference. Two candidates found while authoring Tetris: a
-   screen with no sprites and no scrolling is a static text panel, and settled pieces are background
-   tilemap while falling pieces are OAM sprites.
+1. Promote recurring rules into inference. The strongest candidate, seen on both games: a screen
+   that is flat artwork end to end wants every tile treated as surface detail, which is currently
+   the hand-set `pixelDetailAll`. A weaker one: settled pieces are background tilemap while falling
+   pieces are OAM sprites, which held for Tetris and Dr. Mario alike.
+2. Replace the connected-block style vocabulary. Its fields are named for Tetris's beveled square
+   blocks - bevel, cap, rim, silhouette - and describe Dr. Mario's viruses and capsules poorly even
+   though the mechanism routes them correctly. This is the one place the second game found the
+   schema wanting.
 3. Capture `line-clear`. Frame-stepped input exists (`tools/drive-tetris.ps1`), but reaching a line
    clear needs rotation-aware placement search - see the header of `tools/fill-bottom-row.ps1`.
