@@ -1,6 +1,7 @@
 package com.voxelboy;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -103,9 +104,30 @@ final class SceneModel {
     private int flatCount;
     private int raisedCount;
     private int hiddenCount;
+    private int windowTileCount;
+    private int visibleSpriteCount;
+    /** Name of the matched profile state for this frame; empty when none. */
+    private String activeStateName = "";
+    /** Regions in effect for the active state; precompiled, never built per frame. */
+    private List<SceneProfile.Region> activeRegions = java.util.Collections.emptyList();
 
     int commonFloorKey() {
         return commonFloorKey;
+    }
+
+    /** The matched profile state for this frame, or the empty string. */
+    String activeStateName() {
+        return activeStateName;
+    }
+
+    /** Whether any resolved tile came from the window map this frame. */
+    boolean windowVisible() {
+        return windowTileCount > 0;
+    }
+
+    /** Sprites with any on-screen pixel this frame, by the renderer's rule. */
+    int visibleSpriteCount() {
+        return visibleSpriteCount;
     }
 
     int flatCount() {
@@ -155,12 +177,18 @@ final class SceneModel {
         frameStamp++;
         readTiles(sceneData);
         buildHistogram(sceneProfile);
+        // The state is decided before tiles are resolved because it selects
+        // which regions are in effect. Matching only reads what readTiles and
+        // countVisibleSprites produced, never resolved roles or heights.
+        countVisibleSprites(sceneData);
+        resolveActiveState(sceneProfile);
         resolveTiles(sceneProfile, rom);
     }
 
     private void readTiles(int[] sceneData) {
         int base = NativeEmulator.SCENE_HEADER_INTS;
         int stride = NativeEmulator.SCENE_TILE_INTS;
+        windowTileCount = 0;
         for (int i = 0; i < TILE_COUNT; i++) {
             int o = base + i * stride;
             rawTileId[i] = sceneData[o] & 0xFF;
@@ -168,7 +196,12 @@ final class SceneModel {
             avgArgb[i] = sceneData[o + 4];
             int tileFlags = sceneData[o + 5];
             tileKey[i] = sceneData[o + 6];
-            flags[i] = (tileFlags & NativeEmulator.TILE_FLAG_WINDOW) != 0 ? FLAG_WINDOW : 0;
+            if ((tileFlags & NativeEmulator.TILE_FLAG_WINDOW) != 0) {
+                flags[i] = FLAG_WINDOW;
+                windowTileCount++;
+            } else {
+                flags[i] = 0;
+            }
             modelName[i] = null;
             regionName[i] = null;
             pixelModelName[i] = null;
@@ -246,7 +279,7 @@ final class SceneModel {
     private void resolveTile(SceneProfile profile, RomProfile rom, int x, int y) {
         int i = indexOf(x, y);
         int key = tileKey[i];
-        SceneProfile.Region region = regionFor(profile, x, y);
+        SceneProfile.Region region = regionFor(x, y);
         regionName[i] = region == null ? "" : region.name;
 
         if (profile.hidden.contains(key) || (region != null && region.hidden.contains(key))) {
@@ -275,7 +308,7 @@ final class SceneModel {
             flags[i] |= FLAG_VOXEL_DETAIL;
         }
 
-        SceneProfile.Region pixelRegion = pixelModelRegionFor(profile, key, x, y);
+        SceneProfile.Region pixelRegion = pixelModelRegionFor(key, x, y);
         if (pixelRegion != null) {
             flags[i] |= FLAG_PIXEL_MODEL;
             pixelModelName[i] = pixelRegion.pixelModel;
@@ -353,6 +386,70 @@ final class SceneModel {
         if (value <= profile.flatHeight + FLAT_EPSILON) {
             flags[i] |= FLAG_FLAT;
         }
+    }
+
+    /**
+     * Counts sprites with any on-screen pixel, using the same visibility rule
+     * the renderer applies before drawing a sprite. The native layer stores
+     * OAM coordinates already adjusted (y-16, x-8), so a hidden sprite sits at
+     * y = -16.
+     */
+    private void countVisibleSprites(int[] sceneData) {
+        int spriteStart = NativeEmulator.SCENE_HEADER_INTS
+                + TILE_COUNT * NativeEmulator.SCENE_TILE_INTS;
+        int count = 0;
+        for (int i = 0; i < NativeEmulator.SCENE_SPRITE_COUNT; i++) {
+            int o = spriteStart + i * NativeEmulator.SCENE_SPRITE_INTS;
+            int y = sceneData[o];
+            int x = sceneData[o + 1];
+            if (x > -8 && y > -16
+                    && x < NativeEmulator.FRAME_WIDTH && y < NativeEmulator.FRAME_HEIGHT) {
+                count++;
+            }
+        }
+        visibleSpriteCount = count;
+    }
+
+    /**
+     * Picks the active named state for this frame.
+     *
+     * <p>Precedence: every state's rule is evaluated against this frame's
+     * resolved data; the winner is the matching state with the highest
+     * priority, and a priority tie goes to the state declared first in the
+     * profile, so ambiguity is deterministic rather than an error.
+     *
+     * <p>Statelessness: recognition deliberately keeps no transition history -
+     * no hysteresis, no previous-frame memory. The regression tooling restores
+     * save states at arbitrary frames, and a decision that depended on the
+     * frames that happened to come before would make the same restored frame
+     * render two different ways.
+     *
+     * <p>Fallback: when nothing matches, the profile's defaultState applies if
+     * it names a declared state; otherwise there is no active state, which is
+     * exactly the behavior of a profile with no states at all.
+     */
+    private void resolveActiveState(SceneProfile profile) {
+        SceneState best = null;
+        for (int i = 0; i < profile.states.size(); i++) {
+            SceneState state = profile.states.get(i);
+            // '<=' keeps the earlier declaration on a priority tie.
+            if (best != null && state.priority <= best.priority) {
+                continue;
+            }
+            if (state.matches(this)) {
+                best = state;
+            }
+        }
+        if (best == null) {
+            best = profile.defaultSceneState();
+        }
+        activeStateName = best == null ? "" : best.name;
+        activeRegions = profile.regionsFor(activeStateName);
+    }
+
+    /** Regions in effect for this frame's active state, in precedence order. */
+    List<SceneProfile.Region> activeRegions() {
+        return activeRegions;
     }
 
     /**
@@ -462,9 +559,9 @@ final class SceneModel {
         return (flags[i] & FLAG_FLAT) != 0 || profile.high.contains(key) || profile.ui.contains(key);
     }
 
-    private static SceneProfile.Region regionFor(SceneProfile profile, int x, int y) {
-        for (int i = 0; i < profile.regions.size(); i++) {
-            SceneProfile.Region region = profile.regions.get(i);
+    private SceneProfile.Region regionFor(int x, int y) {
+        for (int i = 0; i < activeRegions.size(); i++) {
+            SceneProfile.Region region = activeRegions.get(i);
             if (region.contains(x, y)) {
                 return region;
             }
@@ -472,9 +569,9 @@ final class SceneModel {
         return null;
     }
 
-    private static SceneProfile.Region pixelModelRegionFor(SceneProfile profile, int key, int x, int y) {
-        for (int i = 0; i < profile.regions.size(); i++) {
-            SceneProfile.Region region = profile.regions.get(i);
+    private SceneProfile.Region pixelModelRegionFor(int key, int x, int y) {
+        for (int i = 0; i < activeRegions.size(); i++) {
+            SceneProfile.Region region = activeRegions.get(i);
             if (!region.contains(x, y) || region.pixelModel == null || region.pixelModel.isEmpty()) {
                 continue;
             }
@@ -520,7 +617,8 @@ final class SceneModel {
     }
 
     String summary() {
-        return "flat " + flatCount + ", raised " + raisedCount + ", hidden " + hiddenCount
+        return "state " + (activeStateName.isEmpty() ? "-" : activeStateName)
+                + ", flat " + flatCount + ", raised " + raisedCount + ", hidden " + hiddenCount
                 + ", floor " + TileKey.describe(commonFloorKey);
     }
 
@@ -533,5 +631,9 @@ final class SceneModel {
         Arrays.fill(flags, 0);
         Arrays.fill(height, 0f);
         Arrays.fill(role, ROLE_UNKNOWN);
+        activeStateName = "";
+        activeRegions = java.util.Collections.emptyList();
+        windowTileCount = 0;
+        visibleSpriteCount = 0;
     }
 }

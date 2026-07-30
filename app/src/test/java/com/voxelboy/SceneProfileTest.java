@@ -188,4 +188,145 @@ public class SceneProfileTest {
         assertTrue(SceneProfile.forRom(null).isAuthored());
         assertTrue(!SceneProfile.NONE.isAuthored());
     }
+
+    // --- named states -----------------------------------------------------
+
+    private static final String STATES_JSON = "{\"name\":\"s\",\"defaultState\":\"gameplay\",\"states\":["
+            + "{\"name\":\"gameplay\",\"priority\":1,\"match\":{\"all\":["
+            + "{\"count\":{\"key\":\"2f\",\"x\":3,\"y\":2,\"w\":9,\"h\":16,\"min\":1}},"
+            + "{\"not\":{\"windowVisible\":true}}]}},"
+            + "{\"name\":\"paused\",\"priority\":8,\"match\":{\"any\":["
+            + "{\"tileAt\":{\"x\":5,\"y\":8,\"key\":\"1603\"}},"
+            + "{\"spriteCount\":{\"max\":0}}]}}]}";
+
+    @Test
+    public void statesSurviveRoundTrip() throws Exception {
+        SceneProfile source = SceneProfile.fromJson(STATES_JSON);
+        SceneProfile result = roundTrip(source);
+
+        assertEquals(2, result.states.size());
+        assertEquals("gameplay", result.states.get(0).name);
+        assertEquals(1, result.states.get(0).priority);
+        assertEquals("paused", result.states.get(1).name);
+        assertEquals(8, result.states.get(1).priority);
+        assertEquals("gameplay", result.defaultState);
+        assertEquals("gameplay", result.defaultSceneState().name);
+    }
+
+    @Test
+    public void roundTrippedStatesMatchTheSameFrames() throws Exception {
+        SceneProfile source = SceneProfile.fromJson(STATES_JSON);
+        SceneProfile result = roundTrip(source);
+
+        // A frame with no sprites: 'paused' (spriteCount max 0, priority 8)
+        // must beat 'gameplay' before and after the round trip.
+        int[] data = new int[NativeEmulator.SCENE_INT_COUNT];
+        int spriteStart = NativeEmulator.SCENE_HEADER_INTS
+                + SceneModel.TILE_COUNT * NativeEmulator.SCENE_TILE_INTS;
+        for (int i = 0; i < NativeEmulator.SCENE_SPRITE_COUNT; i++) {
+            data[spriteStart + i * NativeEmulator.SCENE_SPRITE_INTS] = -16;
+            data[spriteStart + i * NativeEmulator.SCENE_SPRITE_INTS + 1] = -8;
+        }
+        SceneModel model = new SceneModel();
+        model.update(data, source, RomProfile.GENERIC);
+        assertEquals("paused", model.activeStateName());
+        model.update(data, result, RomProfile.GENERIC);
+        assertEquals("paused", model.activeStateName());
+    }
+
+    @Test
+    public void profileWithoutStatesSerializesWithoutStateFields() throws Exception {
+        String json = SceneProfile.forRom(null).toJson();
+        assertFalse("no states field expected: " + json, json.contains("\"states\""));
+        assertFalse("no defaultState field expected: " + json, json.contains("\"defaultState\""));
+
+        SceneProfile result = SceneProfile.fromJson(json);
+        assertTrue(result.states.isEmpty());
+        assertEquals("", result.defaultState);
+    }
+
+    // --- connected block styles --------------------------------------------
+
+    @Test
+    public void connectedBlockStylesParseAndFallBackToDefaults() throws Exception {
+        SceneProfile p = SceneProfile.fromJson("{\"name\":\"s\",\"connectedBlockStyles\":{"
+                + "\"brick\":{\"zTop\":0.2,\"baseColor\":\"#ff112233\",\"sideLeftShade\":0.5}}}");
+
+        SceneProfile.ConnectedBlockStyle brick = p.connectedBlockStyle("brick");
+        assertEquals(0.2f, brick.zTop, 1e-6f);
+        assertEquals(0xFF112233, brick.baseColor);
+        assertEquals(0.5f, brick.sideLeftShade, 1e-6f);
+        // Undeclared fields keep the defaults.
+        assertEquals(SceneProfile.ConnectedBlockStyle.DEFAULT.bevelDrop, brick.bevelDrop, 1e-6f);
+
+        // Unknown models get the shared default style, exactly like before.
+        assertEquals(SceneProfile.ConnectedBlockStyle.DEFAULT, p.connectedBlockStyle("unknown"));
+        assertEquals(SceneProfile.ConnectedBlockStyle.DEFAULT,
+                SceneProfile.forRom(null).connectedBlockStyle("anything"));
+    }
+
+    @Test
+    public void connectedBlockStylesSurviveRoundTrip() throws Exception {
+        SceneProfile source = SceneProfile.fromJson("{\"name\":\"s\",\"connectedBlockStyles\":{"
+                + "\"brick\":{\"zBase\":-0.01,\"rimThickness\":0.07,\"shadowColor\":\"#22000000\","
+                + "\"clampContactToBase\":false,\"ambientGapColor\":\"#309acd35\"}}}");
+        SceneProfile result = roundTrip(source);
+
+        SceneProfile.ConnectedBlockStyle style = result.connectedBlockStyle("brick");
+        assertEquals(-0.01f, style.zBase, 1e-6f);
+        assertEquals(0.07f, style.rimThickness, 1e-6f);
+        assertEquals(0x22000000, style.shadowColor);
+        assertFalse(style.clampContactToBase);
+        assertEquals(0x309ACD35, style.ambientGapColor);
+    }
+
+    // --- the bundled Tetris profile ----------------------------------------
+
+    /**
+     * Parses the real shipped asset. A typo in an apply block or a malformed
+     * state would otherwise surface as the repository silently dropping every
+     * bundled profile at runtime.
+     */
+    @Test
+    public void bundledTetrisProfileParsesWithItsStates() throws Exception {
+        java.io.File file = new java.io.File("src/main/assets/profiles/tetris.json");
+        if (!file.isFile()) {
+            file = new java.io.File("app/src/main/assets/profiles/tetris.json");
+        }
+        byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+        SceneProfile p = SceneProfile.fromJson(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+
+        assertEquals("gameplay", p.defaultState);
+        assertEquals(6, p.states.size());
+        assertTrue(p.connectedBlockStyles.containsKey("tetrisSettledBlock"));
+
+        // Startup swaps the gameplay layout for the full-screen text region.
+        boolean sawFullScreenText = false;
+        for (SceneProfile.Region region : p.regionsFor("startup")) {
+            assertFalse("settled playfield blocks".equals(region.name));
+            if ("full screen text".equals(region.name)) {
+                sawFullScreenText = true;
+            }
+        }
+        assertTrue(sawFullScreenText);
+        assertTrue(p.placedModelsFor("startup").isEmpty());
+        assertFalse(p.placedModelsFor("gameplay").isEmpty());
+
+        // The base profile also survives a round trip.
+        SceneProfile again = roundTrip(p);
+        assertEquals(6, again.states.size());
+    }
+
+    @Test
+    public void malformedStateRejectsTheWholeProfile() {
+        // Same contract as every other malformed field: fromJson throws and the
+        // repository skips the profile, rather than loading a corrupted one.
+        try {
+            SceneProfile.fromJson("{\"name\":\"bad\",\"floor\":[\"2f\"],"
+                    + "\"states\":[{\"name\":\"x\",\"match\":{\"mystery\":true}}]}");
+            throw new AssertionError("malformed state must reject the profile");
+        } catch (Exception expected) {
+            // expected
+        }
+    }
 }

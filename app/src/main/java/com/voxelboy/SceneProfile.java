@@ -37,6 +37,25 @@ final class SceneProfile {
     final Set<String> connectedModels = new HashSet<>();
     final List<PlacedModel> placedModels = new ArrayList<>();
     final List<Region> regions = new ArrayList<>();
+    /**
+     * Named screen states in declaration order. Order is semantic: when two
+     * matching states share a priority, the one declared first wins.
+     */
+    final List<SceneState> states = new ArrayList<>();
+    /** Name of the state assumed when no rule matches; may be empty. */
+    String defaultState = "";
+    /**
+     * Presentation styles for connected block meshes, keyed by tile-model name.
+     * These carry every number the renderer used to hardcode per Tetris model
+     * name; a model without a declared style gets {@link ConnectedBlockStyle#DEFAULT}.
+     */
+    final Map<String, ConnectedBlockStyle> connectedBlockStyles = new HashMap<>();
+    // Compiled per-state views, built once at parse time so per-frame lookups
+    // allocate nothing. Keyed by state name; absent keys fall back to the base
+    // profile lists.
+    private final Map<String, List<Region>> regionsByState = new HashMap<>();
+    private final Map<String, List<PlacedModel>> placedModelsByState = new HashMap<>();
+    private final Map<String, SceneState.Apply> applyByState = new HashMap<>();
     float spriteHeight = 0.060f;
     float cameraYaw = 0.030f;
     float cameraPitch = 1.18f;
@@ -83,6 +102,10 @@ final class SceneProfile {
         readModelTiles(object.optJSONObject("modelTiles"), profile.modelTiles);
         readPlacedModels(object.optJSONArray("placedModels"), profile.placedModels);
         readRegions(object.optJSONArray("regions"), profile.regions);
+        readStates(object.optJSONArray("states"), profile.states);
+        profile.defaultState = object.optString("defaultState", "").trim();
+        readConnectedBlockStyles(object.optJSONObject("connectedBlockStyles"), profile.connectedBlockStyles);
+        profile.compileStates();
         profile.spriteHeight = (float) object.optDouble("spriteHeight", profile.spriteHeight);
         JSONObject camera = object.optJSONObject("camera");
         if (camera != null) {
@@ -101,6 +124,162 @@ final class SceneProfile {
 
     boolean matches(RomInfo info) {
         return crc32.contains(info.crc32);
+    }
+
+    /**
+     * The declared fallback state, or null when {@link #defaultState} is empty
+     * or names no declared state. A dangling name means "no fallback" - the
+     * scene simply has no active state - rather than an error, so a profile
+     * whose states are edited out from under its defaultState keeps loading.
+     */
+    SceneState defaultSceneState() {
+        for (int i = 0; i < states.size(); i++) {
+            if (states.get(i).name.equals(defaultState)) {
+                return states.get(i);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Regions in effect for the given active state (empty string for none).
+     * Falls back to the base list, minus regions authored as disabled, when the
+     * state is unknown - so a profile without states behaves exactly as before.
+     */
+    List<Region> regionsFor(String stateName) {
+        List<Region> compiled = regionsByState.get(stateName);
+        return compiled != null ? compiled : baseEnabledRegions();
+    }
+
+    List<PlacedModel> placedModelsFor(String stateName) {
+        List<PlacedModel> compiled = placedModelsByState.get(stateName);
+        return compiled != null ? compiled : baseEnabledPlacedModels();
+    }
+
+    /** The state's presentation overrides, or null when it declares none. */
+    SceneState.Apply applyFor(String stateName) {
+        return applyByState.get(stateName);
+    }
+
+    private List<Region> baseEnabledRegions() {
+        List<Region> compiled = regionsByState.get("");
+        return compiled != null ? compiled : regions;
+    }
+
+    private List<PlacedModel> baseEnabledPlacedModels() {
+        List<PlacedModel> compiled = placedModelsByState.get("");
+        return compiled != null ? compiled : placedModels;
+    }
+
+    /**
+     * Builds the per-state region/placed-model views once, and rejects apply
+     * blocks that reference names the profile never declared - a silent typo
+     * there would just quietly not toggle anything.
+     */
+    private void compileStates() {
+        boolean anyDefaultDisabled = false;
+        for (int i = 0; i < regions.size(); i++) {
+            if (!regions.get(i).enabled) {
+                anyDefaultDisabled = true;
+            }
+        }
+        for (int i = 0; i < placedModels.size(); i++) {
+            if (!placedModels.get(i).enabled) {
+                anyDefaultDisabled = true;
+            }
+        }
+        if (anyDefaultDisabled) {
+            regionsByState.put("", filterRegions(null));
+            placedModelsByState.put("", filterPlacedModels(null));
+        }
+        for (int i = 0; i < states.size(); i++) {
+            SceneState state = states.get(i);
+            SceneState.Apply apply = state.apply();
+            if (apply == null) {
+                continue;
+            }
+            validateRegionNames(state.name, apply.enableRegions);
+            validateRegionNames(state.name, apply.disableRegions);
+            for (String name : apply.placedModels.keySet()) {
+                if (!hasPlacedModel(name)) {
+                    throw new IllegalArgumentException("State '" + state.name
+                            + "' toggles unknown placed model '" + name + "'");
+                }
+            }
+            regionsByState.put(state.name, filterRegions(apply));
+            placedModelsByState.put(state.name, filterPlacedModels(apply));
+            applyByState.put(state.name, apply);
+        }
+    }
+
+    private void validateRegionNames(String stateName, List<String> names) {
+        for (int i = 0; i < names.size(); i++) {
+            if (!hasRegion(names.get(i))) {
+                throw new IllegalArgumentException("State '" + stateName
+                        + "' toggles unknown region '" + names.get(i) + "'");
+            }
+        }
+    }
+
+    private boolean hasRegion(String name) {
+        for (int i = 0; i < regions.size(); i++) {
+            if (regions.get(i).name.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasPlacedModel(String name) {
+        for (int i = 0; i < placedModels.size(); i++) {
+            if (placedModels.get(i).name.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Region> filterRegions(SceneState.Apply apply) {
+        List<Region> out = new ArrayList<>();
+        for (int i = 0; i < regions.size(); i++) {
+            Region region = regions.get(i);
+            boolean on = region.enabled;
+            if (apply != null) {
+                if (apply.enableRegions.contains(region.name)) {
+                    on = true;
+                } else if (apply.disableRegions.contains(region.name)) {
+                    on = false;
+                }
+            }
+            if (on) {
+                out.add(region);
+            }
+        }
+        return out;
+    }
+
+    private List<PlacedModel> filterPlacedModels(SceneState.Apply apply) {
+        List<PlacedModel> out = new ArrayList<>();
+        for (int i = 0; i < placedModels.size(); i++) {
+            PlacedModel placed = placedModels.get(i);
+            boolean on = placed.enabled;
+            if (apply != null) {
+                Boolean toggled = apply.placedModels.get(placed.name);
+                if (toggled != null) {
+                    on = toggled;
+                }
+            }
+            if (on) {
+                out.add(placed);
+            }
+        }
+        return out;
+    }
+
+    /** The connected-block style for a model name; never null. */
+    ConnectedBlockStyle connectedBlockStyle(String modelName) {
+        ConnectedBlockStyle style = connectedBlockStyles.get(modelName);
+        return style == null ? ConnectedBlockStyle.DEFAULT : style;
     }
 
     boolean isAuthored() {
@@ -139,6 +318,21 @@ final class SceneProfile {
         object.put("regions", regionsJson(regions));
         object.put("heightOverrides", heightJson(heightOverrides));
         object.put("spriteHeight", spriteHeight);
+        if (!connectedBlockStyles.isEmpty()) {
+            object.put("connectedBlockStyles", stylesJson(connectedBlockStyles));
+        }
+        // Only profiles that declare states carry the fields, so a profile
+        // authored before states existed serializes exactly as it always has.
+        if (!states.isEmpty()) {
+            JSONArray stateArray = new JSONArray();
+            for (int i = 0; i < states.size(); i++) {
+                stateArray.put(states.get(i).toJson());
+            }
+            object.put("states", stateArray);
+            if (!defaultState.isEmpty()) {
+                object.put("defaultState", defaultState);
+            }
+        }
         return object.toString(2) + "\n";
     }
 
@@ -188,6 +382,97 @@ final class SceneProfile {
         }
     }
 
+    private static void readConnectedBlockStyles(JSONObject object,
+                                                 Map<String, ConnectedBlockStyle> out) throws Exception {
+        if (object == null) {
+            return;
+        }
+        JSONArray names = object.names();
+        if (names == null) {
+            return;
+        }
+        for (int i = 0; i < names.length(); i++) {
+            String name = names.getString(i);
+            JSONObject s = object.getJSONObject(name);
+            ConnectedBlockStyle style = new ConnectedBlockStyle();
+            style.zBase = (float) s.optDouble("zBase", style.zBase);
+            style.zTop = (float) s.optDouble("zTop", style.zTop);
+            style.baseColor = styleColor(s, "baseColor", style.baseColor);
+            style.topInset = (float) s.optDouble("topInset", style.topInset);
+            style.mergedTopShade = (float) s.optDouble("mergedTopShade", style.mergedTopShade);
+            style.shadowSpread = (float) s.optDouble("shadowSpread", style.shadowSpread);
+            style.shadowDrop = (float) s.optDouble("shadowDrop", style.shadowDrop);
+            style.shadowWidthFactor = (float) s.optDouble("shadowWidthFactor", style.shadowWidthFactor);
+            style.shadowDepthFactor = (float) s.optDouble("shadowDepthFactor", style.shadowDepthFactor);
+            style.shadowColor = styleColor(s, "shadowColor", style.shadowColor);
+            style.contactDrop = (float) s.optDouble("contactDrop", style.contactDrop);
+            style.clampContactToBase = s.optBoolean("clampContactToBase", style.clampContactToBase);
+            style.contactCenterColor = styleColor(s, "contactCenterColor", style.contactCenterColor);
+            style.contactEdgeColor = styleColor(s, "contactEdgeColor", style.contactEdgeColor);
+            style.contactInset = (float) s.optDouble("contactInset", style.contactInset);
+            style.contactEdge = (float) s.optDouble("contactEdge", style.contactEdge);
+            style.ambientGapColor = styleColor(s, "ambientGapColor", style.ambientGapColor);
+            style.ambientGapSpread = (float) s.optDouble("ambientGapSpread", style.ambientGapSpread);
+            style.rimInset = (float) s.optDouble("rimInset", style.rimInset);
+            style.rimThickness = (float) s.optDouble("rimThickness", style.rimThickness);
+            style.rimLift = (float) s.optDouble("rimLift", style.rimLift);
+            style.rimLightColor = styleColor(s, "rimLightColor", style.rimLightColor);
+            style.rimDarkColor = styleColor(s, "rimDarkColor", style.rimDarkColor);
+            style.rimSideColor = styleColor(s, "rimSideColor", style.rimSideColor);
+            style.rimTopShade = (float) s.optDouble("rimTopShade", style.rimTopShade);
+            style.rimBottomShade = (float) s.optDouble("rimBottomShade", style.rimBottomShade);
+            style.rimLeftShade = (float) s.optDouble("rimLeftShade", style.rimLeftShade);
+            style.rimRightShade = (float) s.optDouble("rimRightShade", style.rimRightShade);
+            style.cornerCutSize = (float) s.optDouble("cornerCutSize", style.cornerCutSize);
+            style.cornerCutLift = (float) s.optDouble("cornerCutLift", style.cornerCutLift);
+            style.cornerCutColor = styleColor(s, "cornerCutColor", style.cornerCutColor);
+            style.silhouetteInset = (float) s.optDouble("silhouetteInset", style.silhouetteInset);
+            style.silhouetteWidth = (float) s.optDouble("silhouetteWidth", style.silhouetteWidth);
+            style.silhouetteTopColor = styleColor(s, "silhouetteTopColor", style.silhouetteTopColor);
+            style.silhouetteDarkColor = styleColor(s, "silhouetteDarkColor", style.silhouetteDarkColor);
+            style.capSize = (float) s.optDouble("capSize", style.capSize);
+            style.capLightColor = styleColor(s, "capLightColor", style.capLightColor);
+            style.capDarkColor = styleColor(s, "capDarkColor", style.capDarkColor);
+            style.sideLeftShade = (float) s.optDouble("sideLeftShade", style.sideLeftShade);
+            style.sideRightShade = (float) s.optDouble("sideRightShade", style.sideRightShade);
+            style.sideBackShade = (float) s.optDouble("sideBackShade", style.sideBackShade);
+            style.sideFrontShade = (float) s.optDouble("sideFrontShade", style.sideFrontShade);
+            style.bevelThickness = (float) s.optDouble("bevelThickness", style.bevelThickness);
+            style.bevelDrop = (float) s.optDouble("bevelDrop", style.bevelDrop);
+            style.bevelTopColor = styleColor(s, "bevelTopColor", style.bevelTopColor);
+            style.bevelSideColor = styleColor(s, "bevelSideColor", style.bevelSideColor);
+            style.bevelTopShade = (float) s.optDouble("bevelTopShade", style.bevelTopShade);
+            style.bevelRightShade = (float) s.optDouble("bevelRightShade", style.bevelRightShade);
+            style.bevelFrontShade = (float) s.optDouble("bevelFrontShade", style.bevelFrontShade);
+            out.put(name, style);
+        }
+    }
+
+    /** Style colors are #aarrggbb (or #rrggbb, taken as opaque). */
+    private static int styleColor(JSONObject object, String field, int fallback) throws Exception {
+        if (!object.has(field)) {
+            return fallback;
+        }
+        return parseColor(object.getString(field));
+    }
+
+    private static void readStates(JSONArray array, List<SceneState> out) throws Exception {
+        if (array == null) {
+            return;
+        }
+        for (int i = 0; i < array.length(); i++) {
+            SceneState state = SceneState.fromJson(array.getJSONObject(i));
+            for (int j = 0; j < out.size(); j++) {
+                if (out.get(j).name.equals(state.name)) {
+                    // Two states with one name would make the winner depend on
+                    // which copy is examined; reject rather than pick silently.
+                    throw new IllegalArgumentException("Duplicate state name '" + state.name + "'");
+                }
+            }
+            out.add(state);
+        }
+    }
+
     private static void readRegions(JSONArray array, List<Region> out) throws Exception {
         if (array == null) {
             return;
@@ -216,6 +501,7 @@ final class SceneProfile {
             if (object.has("pixelBase")) {
                 region.pixelBase = (float) object.optDouble("pixelBase", region.pixelBase);
             }
+            region.enabled = object.optBoolean("enabled", true);
             out.add(region);
         }
     }
@@ -288,6 +574,7 @@ final class SceneProfile {
             placed.model = object.getString("model");
             placed.x = (float) object.optDouble("x", 0f);
             placed.y = (float) object.optDouble("y", 0f);
+            placed.enabled = object.optBoolean("enabled", true);
             out.add(placed);
         }
     }
@@ -372,9 +659,75 @@ final class SceneProfile {
             object.put("model", placed.model);
             object.put("x", placed.x);
             object.put("y", placed.y);
+            if (!placed.enabled) {
+                object.put("enabled", false);
+            }
             array.put(object);
         }
         return array;
+    }
+
+    private static JSONObject stylesJson(Map<String, ConnectedBlockStyle> styles) throws Exception {
+        JSONObject object = new JSONObject();
+        for (Map.Entry<String, ConnectedBlockStyle> entry : styles.entrySet()) {
+            ConnectedBlockStyle v = entry.getValue();
+            JSONObject s = new JSONObject();
+            s.put("zBase", v.zBase);
+            s.put("zTop", v.zTop);
+            s.put("baseColor", colorString(v.baseColor));
+            s.put("topInset", v.topInset);
+            s.put("mergedTopShade", v.mergedTopShade);
+            s.put("shadowSpread", v.shadowSpread);
+            s.put("shadowDrop", v.shadowDrop);
+            s.put("shadowWidthFactor", v.shadowWidthFactor);
+            s.put("shadowDepthFactor", v.shadowDepthFactor);
+            s.put("shadowColor", colorString(v.shadowColor));
+            s.put("contactDrop", v.contactDrop);
+            s.put("clampContactToBase", v.clampContactToBase);
+            s.put("contactCenterColor", colorString(v.contactCenterColor));
+            s.put("contactEdgeColor", colorString(v.contactEdgeColor));
+            s.put("contactInset", v.contactInset);
+            s.put("contactEdge", v.contactEdge);
+            s.put("ambientGapColor", colorString(v.ambientGapColor));
+            s.put("ambientGapSpread", v.ambientGapSpread);
+            s.put("rimInset", v.rimInset);
+            s.put("rimThickness", v.rimThickness);
+            s.put("rimLift", v.rimLift);
+            s.put("rimLightColor", colorString(v.rimLightColor));
+            s.put("rimDarkColor", colorString(v.rimDarkColor));
+            s.put("rimSideColor", colorString(v.rimSideColor));
+            s.put("rimTopShade", v.rimTopShade);
+            s.put("rimBottomShade", v.rimBottomShade);
+            s.put("rimLeftShade", v.rimLeftShade);
+            s.put("rimRightShade", v.rimRightShade);
+            s.put("cornerCutSize", v.cornerCutSize);
+            s.put("cornerCutLift", v.cornerCutLift);
+            s.put("cornerCutColor", colorString(v.cornerCutColor));
+            s.put("silhouetteInset", v.silhouetteInset);
+            s.put("silhouetteWidth", v.silhouetteWidth);
+            s.put("silhouetteTopColor", colorString(v.silhouetteTopColor));
+            s.put("silhouetteDarkColor", colorString(v.silhouetteDarkColor));
+            s.put("capSize", v.capSize);
+            s.put("capLightColor", colorString(v.capLightColor));
+            s.put("capDarkColor", colorString(v.capDarkColor));
+            s.put("sideLeftShade", v.sideLeftShade);
+            s.put("sideRightShade", v.sideRightShade);
+            s.put("sideBackShade", v.sideBackShade);
+            s.put("sideFrontShade", v.sideFrontShade);
+            s.put("bevelThickness", v.bevelThickness);
+            s.put("bevelDrop", v.bevelDrop);
+            s.put("bevelTopColor", colorString(v.bevelTopColor));
+            s.put("bevelSideColor", colorString(v.bevelSideColor));
+            s.put("bevelTopShade", v.bevelTopShade);
+            s.put("bevelRightShade", v.bevelRightShade);
+            s.put("bevelFrontShade", v.bevelFrontShade);
+            object.put(entry.getKey(), s);
+        }
+        return object;
+    }
+
+    private static String colorString(int argb) {
+        return String.format(Locale.US, "#%08x", argb);
     }
 
     private static JSONObject heightJson(Map<Integer, Float> values) throws Exception {
@@ -406,9 +759,74 @@ final class SceneProfile {
             if (!Float.isNaN(region.pixelBase)) {
                 object.put("pixelBase", region.pixelBase);
             }
+            if (!region.enabled) {
+                object.put("enabled", false);
+            }
             array.put(object);
         }
         return array;
+    }
+
+    /**
+     * Every number the renderer needs to draw one connected block mesh. These
+     * used to be four hardcoded value sets selected by comparing Tetris model
+     * names inside VoxelBoyRenderer; now any profile can declare a style per
+     * model name. Defaults are the values unnamed models always got.
+     */
+    static final class ConnectedBlockStyle {
+        static final ConnectedBlockStyle DEFAULT = new ConnectedBlockStyle();
+
+        float zBase = -0.018f;
+        float zTop = 0.172f;
+        int baseColor = 0xFF34730D;
+        float topInset = 0f;
+        float mergedTopShade = 1.30f;
+        float shadowSpread = 0.095f;
+        float shadowDrop = 0.046f;
+        float shadowWidthFactor = 0.36f;
+        float shadowDepthFactor = 0.28f;
+        int shadowColor = 0x54000000;
+        float contactDrop = 0.055f;
+        boolean clampContactToBase = true;
+        int contactCenterColor = 0x32000000;
+        int contactEdgeColor = 0x24000000;
+        float contactInset = 0.070f;
+        float contactEdge = 0.105f;
+        /** Zero disables the ambient gap wash entirely. */
+        int ambientGapColor = 0;
+        float ambientGapSpread = 0.050f;
+        float rimInset = 0.060f;
+        float rimThickness = 0.090f;
+        float rimLift = 0.012f;
+        int rimLightColor = 0xA096D034;
+        int rimDarkColor = 0xA0143003;
+        int rimSideColor = 0xB83F7C12;
+        float rimTopShade = 0.92f;
+        float rimBottomShade = 0.50f;
+        float rimLeftShade = 0.54f;
+        float rimRightShade = 0.76f;
+        /** Zero disables inner corner cuts entirely. */
+        float cornerCutSize = 0f;
+        float cornerCutLift = 0.012f;
+        int cornerCutColor = 0xA0143204;
+        float silhouetteInset = 0.125f;
+        float silhouetteWidth = 0.085f;
+        int silhouetteTopColor = 0xB88FC431;
+        int silhouetteDarkColor = 0xCC173704;
+        float capSize = 0.190f;
+        int capLightColor = 0xAA9ACD35;
+        int capDarkColor = 0xBB123204;
+        float sideLeftShade = 0.22f;
+        float sideRightShade = 0.64f;
+        float sideBackShade = 0.56f;
+        float sideFrontShade = 0.24f;
+        float bevelThickness = 0.130f;
+        float bevelDrop = 0.042f;
+        int bevelTopColor = 0xFF72AB21;
+        int bevelSideColor = 0xFF2D650A;
+        float bevelTopShade = 1.18f;
+        float bevelRightShade = 0.88f;
+        float bevelFrontShade = 0.62f;
     }
 
     static final class TileModel {
@@ -421,6 +839,8 @@ final class SceneProfile {
         String model;
         float x;
         float y;
+        /** False when the model only exists for states that enable it. */
+        boolean enabled = true;
     }
 
     static final class ModelPart {
@@ -460,6 +880,8 @@ final class SceneProfile {
         String pixelMaterial = "";
         float pixelHeight = 0.018f;
         float pixelBase = Float.NaN;
+        /** False when the region only exists for states that enable it. */
+        boolean enabled = true;
 
         boolean contains(int x, int y) {
             return x >= x1 && x <= x2 && y >= y1 && y <= y2;

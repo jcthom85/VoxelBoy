@@ -11,10 +11,24 @@ final class SceneDecision {
     }
 
     static Info forTile(SceneProfile profile, int tileKey, int x, int y) {
+        return forTile(profile, null, tileKey, x, y);
+    }
+
+    /**
+     * @param activeRegions regions in effect for the frame's active state, or
+     *                      null to use the profile's base list. Callers that
+     *                      have a resolved {@link SceneModel} should pass its
+     *                      {@link SceneModel#activeRegions()}, or a state that
+     *                      toggles regions would be reported wrongly.
+     */
+    static Info forTile(SceneProfile profile, java.util.List<SceneProfile.Region> activeRegions,
+                        int tileKey, int x, int y) {
         if (profile == null) {
             profile = SceneProfile.NONE;
         }
-        SceneProfile.Region region = regionFor(profile, x, y);
+        java.util.List<SceneProfile.Region> regions =
+                activeRegions == null ? profile.regions : activeRegions;
+        SceneProfile.Region region = regionFor(regions, x, y);
         boolean isHidden = profile.hidden.contains(tileKey)
                 || (region != null && region.hidden.contains(tileKey));
         Float regionHeight = region == null ? null : region.heightOverrides.get(tileKey);
@@ -46,9 +60,9 @@ final class SceneDecision {
                 height, flat, hidden, pixelDetail, voxelDetail, voxelSolid);
     }
 
-    private static SceneProfile.Region regionFor(SceneProfile profile, int x, int y) {
-        for (int i = 0; i < profile.regions.size(); i++) {
-            SceneProfile.Region region = profile.regions.get(i);
+    private static SceneProfile.Region regionFor(java.util.List<SceneProfile.Region> regions, int x, int y) {
+        for (int i = 0; i < regions.size(); i++) {
+            SceneProfile.Region region = regions.get(i);
             if (region.contains(x, y)) {
                 return region;
             }

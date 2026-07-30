@@ -34,15 +34,22 @@ final class SceneCaptureWriter {
             throw new IllegalStateException("No completed emulator frame is available");
         }
 
+        // Resolve the frame the same way the renderer does, so the capture
+        // reports the state that actually matched and the regions that state
+        // put in effect - not the profile's unfiltered base list.
+        SceneModel model = new SceneModel();
+        model.update(sceneData, sceneProfile, romProfile);
+
         JSONObject root = new JSONObject();
         root.put("format", "voxelboy-scene-capture-v1");
         root.put("capturedAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(new Date()));
         root.put("rom", romJson(rom));
         root.put("romProfile", romProfile == null ? JSONObject.NULL : romProfile.name);
+        root.put("activeState", model.activeStateName());
         root.put("sceneProfile", sceneProfileJson(sceneProfile));
         root.put("header", headerJson(sceneData));
         root.put("scanlineBands", scanlineBandsJson(sceneData));
-        root.put("tiles", tilesJson(sceneData, sceneProfile));
+        root.put("tiles", tilesJson(sceneData, sceneProfile, model));
         root.put("sprites", spritesJson(sceneData));
 
         String base = rom == null ? "unknown" : rom.stableBaseName();
@@ -193,13 +200,14 @@ final class SceneCaptureWriter {
         return bands;
     }
 
-    private static JSONArray tilesJson(int[] data, SceneProfile profile) throws Exception {
+    private static JSONArray tilesJson(int[] data, SceneProfile profile, SceneModel model) throws Exception {
         JSONArray tiles = new JSONArray();
         int offset = NativeEmulator.SCENE_HEADER_INTS;
         for (int y = 0; y < NativeEmulator.SCENE_TILES_HIGH; y++) {
             for (int x = 0; x < NativeEmulator.SCENE_TILES_WIDE; x++) {
                 int tileId = data[offset] & 0xFF;
-                SceneDecision.Info info = SceneDecision.forTile(profile, data[offset + 6], x, y);
+                SceneDecision.Info info = SceneDecision.forTile(profile, model.activeRegions(),
+                        data[offset + 6], x, y);
                 JSONObject tile = new JSONObject();
                 tile.put("x", x);
                 tile.put("y", y);

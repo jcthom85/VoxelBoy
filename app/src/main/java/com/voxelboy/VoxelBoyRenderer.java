@@ -103,6 +103,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private float viewPitch;
     private volatile RomProfile profile = RomProfile.GENERIC;
     private volatile SceneProfile sceneProfile = SceneProfile.NONE;
+    /** Presentation overrides of the frame's active state; null when none. */
+    private SceneState.Apply activeApply;
     private final float[] projectionMatrix = new float[16];
     private final float[] viewMatrix = new float[16];
     private final float[] modelMatrix = new float[16];
@@ -226,6 +228,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         int tileStart = NativeEmulator.SCENE_HEADER_INTS;
         // One resolution pass for the whole frame; nothing below reinterprets.
         model.update(sceneData, sceneProfile, profile);
+        activeApply = sceneProfile.applyFor(model.activeStateName());
 
         currentPass = PASS_FLOOR;
         addFlatSurfaces(tileStart);
@@ -761,19 +764,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         return model.heightAt(x, y);
     }
 
-    private SceneProfile.Region regionFor(int x, int y) {
-        for (int i = 0; i < sceneProfile.regions.size(); i++) {
-            SceneProfile.Region region = sceneProfile.regions.get(i);
-            if (region.contains(x, y)) {
-                return region;
-            }
-        }
-        return null;
-    }
-
     private SceneProfile.Region pixelModelRegionFor(int tileId, int x, int y) {
-        for (int i = 0; i < sceneProfile.regions.size(); i++) {
-            SceneProfile.Region region = sceneProfile.regions.get(i);
+        java.util.List<SceneProfile.Region> regions = model.activeRegions();
+        for (int i = 0; i < regions.size(); i++) {
+            SceneProfile.Region region = regions.get(i);
             if (!region.contains(x, y) || region.pixelModel == null || region.pixelModel.isEmpty()) {
                 continue;
             }
@@ -817,9 +811,47 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
 
 
+    // Camera values resolved through the active state's overrides. NaN in an
+    // override means "inherit", so the base profile stays live-editable.
+    private float camYaw() {
+        return activeApply == null || Float.isNaN(activeApply.yaw)
+                ? sceneProfile.cameraYaw : activeApply.yaw;
+    }
+
+    private float camPitch() {
+        return activeApply == null || Float.isNaN(activeApply.pitch)
+                ? sceneProfile.cameraPitch : activeApply.pitch;
+    }
+
+    private float camDepthSkew() {
+        return activeApply == null || Float.isNaN(activeApply.depthSkew)
+                ? sceneProfile.depthSkew : activeApply.depthSkew;
+    }
+
+    private float camDepthLift() {
+        return activeApply == null || Float.isNaN(activeApply.depthLift)
+                ? sceneProfile.depthLift : activeApply.depthLift;
+    }
+
+    private float camScale() {
+        return activeApply == null || Float.isNaN(activeApply.scale)
+                ? sceneProfile.screenScale : activeApply.scale;
+    }
+
+    private float camOffsetX() {
+        return activeApply == null || Float.isNaN(activeApply.offsetX)
+                ? sceneProfile.screenOffsetX : activeApply.offsetX;
+    }
+
+    private float camOffsetY() {
+        return activeApply == null || Float.isNaN(activeApply.offsetY)
+                ? sceneProfile.screenOffsetY : activeApply.offsetY;
+    }
+
     private void buildBootScene() {
         vertexCount = 0;
         Arrays.fill(passVertexCounts, 0);
+        activeApply = null;
         currentPass = PASS_GEOMETRY;
         for (int y = 0; y < TILE_H; y++) {
             for (int x = TILE_W - 1; x >= 0; x--) {
@@ -882,15 +914,15 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private float worldX(float gx, float z) {
-        return (gx - TILE_W * 0.5f) * sceneProfile.screenScale
-                + sceneProfile.screenOffsetX * TILE_W + viewOffsetX * TILE_W
-                + worldZ(z) * sceneProfile.depthSkew;
+        return (gx - TILE_W * 0.5f) * camScale()
+                + camOffsetX() * TILE_W + viewOffsetX * TILE_W
+                + worldZ(z) * camDepthSkew();
     }
 
     private float worldY(float gy, float z) {
-        return (TILE_H * 0.5f - gy) * sceneProfile.screenScale
-                + sceneProfile.screenOffsetY * TILE_H + viewOffsetY * TILE_H
-                + worldZ(z) * sceneProfile.depthSkew * 0.35f;
+        return (TILE_H * 0.5f - gy) * camScale()
+                + camOffsetY() * TILE_H + viewOffsetY * TILE_H
+                + worldZ(z) * camDepthSkew() * 0.35f;
     }
 
     private float worldZ(float z) {
@@ -934,8 +966,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addPlacedModels(int tileStart, boolean foreground) {
-        for (int i = 0; i < sceneProfile.placedModels.size(); i++) {
-            SceneProfile.PlacedModel placed = sceneProfile.placedModels.get(i);
+        java.util.List<SceneProfile.PlacedModel> placedModels =
+                sceneProfile.placedModelsFor(model.activeStateName());
+        for (int i = 0; i < placedModels.size(); i++) {
+            SceneProfile.PlacedModel placed = placedModels.get(i);
             boolean modelForeground = placed.model != null && placed.model.toLowerCase().contains("foreground");
             if (modelForeground != foreground) {
                 continue;
@@ -1028,28 +1062,21 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedBlockComponent(boolean[][] component, String modelName, int sourceColor) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float zBase = preview ? -0.018f : active ? -0.006f : -0.018f;
-        float zTop = preview ? 0.138f : active ? 0.210f : settled ? 0.138f : 0.172f;
-        int baseColor = preview ? 0xFF3F7C12 : active ? 0xFF5CA817 : settled ? 0xFF2B5A08 : 0xFF34730D;
-        int color = materialColor("beveledBlock", sourceColor == 0 ? baseColor : sourceColor);
-        float inset = active ? -0.015f : settled ? 0.018f : preview ? 0.035f : 0f;
-        addConnectedBlockShadow(component, zBase, zTop, modelName);
-        addConnectedContactOcclusion(component, zBase, modelName);
-        addConnectedBlockAmbientGap(component, zBase, zTop, modelName);
-        addMergedConnectedTops(component, zTop, color, modelName, inset);
-        addConnectedBoundaryRuns(component, zBase, zTop, color, modelName);
-        addConnectedShapeRim(component, zTop, modelName);
-        addConnectedInnerCornerCuts(component, zTop, modelName);
-        addConnectedSilhouetteHighlights(component, zTop, modelName);
+        // Which numbers to use is the profile's decision, keyed by model name;
+        // the renderer no longer knows any model names itself.
+        SceneProfile.ConnectedBlockStyle style = sceneProfile.connectedBlockStyle(modelName);
+        int color = materialColor("beveledBlock", sourceColor == 0 ? style.baseColor : sourceColor);
+        addConnectedBlockShadow(component, style);
+        addConnectedContactOcclusion(component, style);
+        addConnectedBlockAmbientGap(component, style);
+        addMergedConnectedTops(component, color, style);
+        addConnectedBoundaryRuns(component, color, style);
+        addConnectedShapeRim(component, style);
+        addConnectedInnerCornerCuts(component, style);
+        addConnectedSilhouetteHighlights(component, style);
     }
 
-    private void addConnectedBlockShadow(boolean[][] component, float zBase, float zTop, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
+    private void addConnectedBlockShadow(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
         int minX = TILE_W;
         int minY = TILE_H;
         int maxX = -1;
@@ -1070,27 +1097,21 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         if (count == 0) {
             return;
         }
-        float spread = preview ? 0.090f : active ? 0.170f : 0.095f;
-        float floor = preview
-                ? sceneProfile.flatHeight - 0.030f
-                : sceneProfile.flatHeight - (active ? 0.058f : settled ? 0.040f : 0.046f);
+        float spread = style.shadowSpread;
+        float floor = sceneProfile.flatHeight - style.shadowDrop;
         addTopSurface(minX + spread, minY + spread * 0.60f,
-                (maxX - minX) + spread * (active ? 0.58f : 0.36f),
-                (maxY - minY) + spread * (active ? 0.42f : 0.28f),
-                floor, preview ? 0x52000000 : active ? 0x76000000 : 0x54000000, 1f);
+                (maxX - minX) + spread * style.shadowWidthFactor,
+                (maxY - minY) + spread * style.shadowDepthFactor,
+                floor, style.shadowColor, 1f);
     }
 
-    private void addConnectedContactOcclusion(boolean[][] component, float zBase, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float z = preview
-                ? sceneProfile.flatHeight - 0.022f
-                : Math.max(sceneProfile.flatHeight - 0.055f, zBase + 0.003f);
-        int centerColor = active ? 0x3C000000 : settled ? 0x2E000000 : preview ? 0x26000000 : 0x32000000;
-        int edgeColor = active ? 0x28000000 : settled ? 0x20000000 : preview ? 0x1A000000 : 0x24000000;
-        float inset = preview ? 0.085f : active ? 0.045f : 0.070f;
-        float edge = preview ? 0.085f : active ? 0.130f : 0.105f;
+    private void addConnectedContactOcclusion(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        float raw = sceneProfile.flatHeight - style.contactDrop;
+        float z = style.clampContactToBase ? Math.max(raw, style.zBase + 0.003f) : raw;
+        int centerColor = style.contactCenterColor;
+        int edgeColor = style.contactEdgeColor;
+        float inset = style.contactInset;
+        float edge = style.contactEdge;
 
         for (int y = 0; y < TILE_H; y++) {
             int x = 0;
@@ -1135,10 +1156,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void addConnectedBlockAmbientGap(boolean[][] component, float zBase, float zTop, String modelName) {
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        if (!active && !preview) {
+    private void addConnectedBlockAmbientGap(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.ambientGapColor == 0) {
             return;
         }
         int minX = TILE_W;
@@ -1161,18 +1180,17 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         if (count == 0) {
             return;
         }
-        float spread = active ? 0.050f : 0.030f;
+        float spread = style.ambientGapSpread;
         addTopSurface(minX + spread, minY + spread * 0.80f,
                 (maxX - minX) - spread * 0.70f,
                 (maxY - minY) - spread * 0.50f,
-                zBase + 0.002f, active ? 0x3E9ACD35 : 0x309ACD35, 1f);
+                style.zBase + 0.002f, style.ambientGapColor, 1f);
     }
 
-    private void addMergedConnectedTops(boolean[][] component, float zTop, int color,
-                                        String modelName, float inset) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
+    private void addMergedConnectedTops(boolean[][] component, int color,
+                                        SceneProfile.ConnectedBlockStyle style) {
+        float zTop = style.zTop;
+        float inset = style.topInset;
         boolean[][] used = new boolean[TILE_H][TILE_W];
         for (int y = 0; y < TILE_H; y++) {
             for (int x = 0; x < TILE_W; x++) {
@@ -1203,14 +1221,15 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                 }
                 addTopSurface(x + inset, y + inset,
                         width - inset * 2f, height - inset * 2f,
-                        zTop + 0.004f, color, preview ? 1.18f : active ? 1.38f : settled ? 1.18f : 1.30f);
+                        zTop + 0.004f, color, style.mergedTopShade);
             }
         }
     }
 
-    private void addConnectedBoundaryRuns(boolean[][] component, float zBase, float zTop,
-                                          int color, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
+    private void addConnectedBoundaryRuns(boolean[][] component, int color,
+                                          SceneProfile.ConnectedBlockStyle style) {
+        float zBase = style.zBase;
+        float zTop = style.zTop;
         for (int x = 0; x < TILE_W; x++) {
             int y = 0;
             while (y < TILE_H) {
@@ -1219,8 +1238,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     while (y < TILE_H && component[y][x] && (x == 0 || !component[y][x - 1])) {
                         y++;
                     }
-                    addConnectedSideRun(x, start, y - start, zBase, zTop, color, modelName, "left");
-                    addConnectedBevelRun(x, start, y - start, zTop, modelName, "left");
+                    addConnectedSideRun(x, start, y - start, zBase, zTop, color, style, "left");
+                    addConnectedBevelRun(x, start, y - start, zTop, style, "left");
                 } else {
                     y++;
                 }
@@ -1232,8 +1251,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     while (y < TILE_H && component[y][x] && (x == TILE_W - 1 || !component[y][x + 1])) {
                         y++;
                     }
-                    addConnectedSideRun(x, start, y - start, zBase, zTop, color, modelName, "right");
-                    addConnectedBevelRun(x, start, y - start, zTop, modelName, "right");
+                    addConnectedSideRun(x, start, y - start, zBase, zTop, color, style, "right");
+                    addConnectedBevelRun(x, start, y - start, zTop, style, "right");
                 } else {
                     y++;
                 }
@@ -1247,8 +1266,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     while (x < TILE_W && component[y][x] && (y == 0 || !component[y - 1][x])) {
                         x++;
                     }
-                    addConnectedSideRun(start, y, x - start, zBase, zTop, color, modelName, "top");
-                    addConnectedBevelRun(start, y, x - start, zTop, modelName, "top");
+                    addConnectedSideRun(start, y, x - start, zBase, zTop, color, style, "top");
+                    addConnectedBevelRun(start, y, x - start, zTop, style, "top");
                 } else {
                     x++;
                 }
@@ -1260,8 +1279,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     while (x < TILE_W && component[y][x] && (y == TILE_H - 1 || !component[y + 1][x])) {
                         x++;
                     }
-                    addConnectedSideRun(start, y, x - start, zBase, zTop, color, modelName, "front");
-                    addConnectedBevelRun(start, y, x - start, zTop, modelName, "front");
+                    addConnectedSideRun(start, y, x - start, zBase, zTop, color, style, "front");
+                    addConnectedBevelRun(start, y, x - start, zTop, style, "front");
                 } else {
                     x++;
                 }
@@ -1269,16 +1288,13 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void addConnectedShapeRim(boolean[][] component, float zTop, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float inset = preview ? 0.050f : active ? 0.040f : 0.060f;
-        float thickness = preview ? 0.070f : active ? 0.105f : settled ? 0.078f : 0.090f;
-        float z = zTop + (active ? 0.018f : 0.012f);
-        int light = materialColor("highlight", active ? 0xB8B9EC42 : settled ? 0x8A7FB62A : 0xA096D034);
-        int dark = materialColor("innerShadow", active ? 0xB0163604 : settled ? 0x99132C03 : 0xA0143003);
-        int side = materialColor("beveledBlock", active ? 0xC85FAE18 : settled ? 0xA82A5B08 : 0xB83F7C12);
+    private void addConnectedShapeRim(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        float inset = style.rimInset;
+        float thickness = style.rimThickness;
+        float z = style.zTop + style.rimLift;
+        int light = materialColor("highlight", style.rimLightColor);
+        int dark = materialColor("innerShadow", style.rimDarkColor);
+        int side = materialColor("beveledBlock", style.rimSideColor);
 
         for (int y = 0; y < TILE_H; y++) {
             int x = 0;
@@ -1290,7 +1306,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     }
                     addTopSurface(start + inset, y + inset,
                             Math.max(0.040f, x - start - inset * 2f), thickness,
-                            z, light, active ? 1.06f : 0.92f);
+                            z, light, style.rimTopShade);
                 } else {
                     x++;
                 }
@@ -1304,7 +1320,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     }
                     addTopSurface(start + inset, y + 1f - inset - thickness,
                             Math.max(0.040f, x - start - inset * 2f), thickness,
-                            z, dark, active ? 0.62f : 0.50f);
+                            z, dark, style.rimBottomShade);
                 } else {
                     x++;
                 }
@@ -1321,7 +1337,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     }
                     addTopSurface(x + inset, start + inset,
                             thickness, Math.max(0.040f, y - start - inset * 2f),
-                            z, dark, active ? 0.66f : 0.54f);
+                            z, dark, style.rimLeftShade);
                 } else {
                     y++;
                 }
@@ -1335,7 +1351,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                     }
                     addTopSurface(x + 1f - inset - thickness, start + inset,
                             thickness, Math.max(0.040f, y - start - inset * 2f),
-                            z, side, active ? 0.92f : 0.76f);
+                            z, side, style.rimRightShade);
                 } else {
                     y++;
                 }
@@ -1343,15 +1359,13 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void addConnectedInnerCornerCuts(boolean[][] component, float zTop, String modelName) {
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        if (!active && !preview) {
+    private void addConnectedInnerCornerCuts(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.cornerCutSize <= 0f) {
             return;
         }
-        float size = active ? 0.175f : 0.120f;
-        float z = zTop + (active ? 0.020f : 0.012f);
-        int color = materialColor("innerShadow", active ? 0xC0143204 : 0xA0143204);
+        float size = style.cornerCutSize;
+        float z = style.zTop + style.cornerCutLift;
+        int color = materialColor("innerShadow", style.cornerCutColor);
         for (int y = 0; y < TILE_H; y++) {
             for (int x = 0; x < TILE_W; x++) {
                 if (!component[y][x]) {
@@ -1378,15 +1392,12 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void addConnectedSilhouetteHighlights(boolean[][] component, float zTop, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float inset = preview ? 0.105f : 0.125f;
-        float width = preview ? 0.075f : active ? 0.105f : 0.085f;
-        float z = zTop + 0.009f;
-        int topColor = materialColor("highlight", active ? 0xD0A7DE3A : settled ? 0xA280B52B : 0xB88FC431);
-        int darkColor = materialColor("innerShadow", active ? 0xD0173704 : 0xCC173704);
+    private void addConnectedSilhouetteHighlights(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        float inset = style.silhouetteInset;
+        float width = style.silhouetteWidth;
+        float z = style.zTop + 0.009f;
+        int topColor = materialColor("highlight", style.silhouetteTopColor);
+        int darkColor = materialColor("innerShadow", style.silhouetteDarkColor);
         for (int x = 0; x < TILE_W; x++) {
             int y = 0;
             while (y < TILE_H) {
@@ -1419,17 +1430,14 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                 }
             }
         }
-        addConnectedCornerCaps(component, zTop, modelName);
+        addConnectedCornerCaps(component, style);
     }
 
-    private void addConnectedCornerCaps(boolean[][] component, float zTop, String modelName) {
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float size = preview ? 0.135f : active ? 0.215f : settled ? 0.150f : 0.190f;
-        float z = zTop + 0.010f;
-        int light = materialColor("highlight", active ? 0xC8AEE63D : settled ? 0x887FAF26 : 0xAA9ACD35);
-        int dark = materialColor("innerShadow", active ? 0xC0123204 : 0xBB123204);
+    private void addConnectedCornerCaps(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        float size = style.capSize;
+        float z = style.zTop + 0.010f;
+        int light = materialColor("highlight", style.capLightColor);
+        int dark = materialColor("innerShadow", style.capDarkColor);
         for (int y = 0; y < TILE_H; y++) {
             for (int x = 0; x < TILE_W; x++) {
                 if (!component[y][x]) {
@@ -1457,47 +1465,33 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedSideRun(int x, int y, int length, float zBase, float zTop,
-                                     int color, String modelName, String side) {
+                                     int color, SceneProfile.ConnectedBlockStyle style, String side) {
         if (length <= 0) {
             return;
         }
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        float shade;
         if ("left".equals(side)) {
-            shade = active ? 0.28f : settled ? 0.18f : preview ? 0.24f : 0.22f;
-            addSideFace(x, y, 1f, length, zBase, zTop, color, side, shade);
+            addSideFace(x, y, 1f, length, zBase, zTop, color, side, style.sideLeftShade);
         } else if ("right".equals(side)) {
-            shade = active ? 0.72f : settled ? 0.54f : preview ? 0.60f : 0.64f;
-            addSideFace(x, y, 1f, length, zBase, zTop, color, side, shade);
+            addSideFace(x, y, 1f, length, zBase, zTop, color, side, style.sideRightShade);
         } else if ("top".equals(side)) {
-            shade = active ? 0.64f : settled ? 0.46f : preview ? 0.52f : 0.56f;
-            addSideFace(x, y, length, 1f, zBase, zTop, color, side, shade);
+            addSideFace(x, y, length, 1f, zBase, zTop, color, side, style.sideBackShade);
         } else {
-            shade = active ? 0.28f : settled ? 0.18f : preview ? 0.22f : 0.24f;
-            addSideFace(x, y, length, 1f, zBase, zTop, color, side, shade);
+            addSideFace(x, y, length, 1f, zBase, zTop, color, side, style.sideFrontShade);
         }
     }
 
     private void addConnectedBevelRun(int x, int y, int length, float zTop,
-                                      String modelName, String side) {
+                                      SceneProfile.ConnectedBlockStyle style, String side) {
         if (length <= 0) {
             return;
         }
-        boolean preview = "tetrisPreviewBlock".equals(modelName);
-        boolean active = "tetrisActiveBlock".equals(modelName);
-        boolean settled = "tetrisSettledBlock".equals(modelName);
-        float thickness = preview ? 0.090f : active ? 0.155f : settled ? 0.105f : 0.130f;
-        float drop = preview ? 0.026f : active ? 0.052f : settled ? 0.034f : 0.042f;
-        int rawColor = "top".equals(side)
-                ? (active ? 0xFF91C92D : settled ? 0xFF5D8B18 : 0xFF72AB21)
-                : (active ? 0xFF36790D : settled ? 0xFF1E4306 : 0xFF2D650A);
+        float thickness = style.bevelThickness;
+        float drop = style.bevelDrop;
+        int rawColor = "top".equals(side) ? style.bevelTopColor : style.bevelSideColor;
         int color = materialColor("beveledBlock", rawColor);
-        float shade = "top".equals(side)
-                ? (active ? 1.30f : settled ? 1.02f : 1.18f)
-                : "right".equals(side) ? (active ? 0.98f : settled ? 0.76f : 0.88f)
-                : (active ? 0.70f : settled ? 0.52f : 0.62f);
+        float shade = "top".equals(side) ? style.bevelTopShade
+                : "right".equals(side) ? style.bevelRightShade
+                : style.bevelFrontShade;
         if ("left".equals(side)) {
             float x0 = x + 0.018f;
             float y0 = y + 0.018f;
@@ -1520,75 +1514,6 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
             float x0 = x + 0.018f;
             float x1 = x + length - 0.018f;
             float y1 = y + 0.982f;
-            addQuadProjected(x0, y1 - thickness, zTop, x1, y1 - thickness, zTop,
-                    x1, y1, zTop - drop, x0, y1, zTop - drop, color, shade);
-        }
-    }
-
-    private void addConnectedBoundarySide(boolean[][] component, int x, int y, float zBase, float zTop,
-                                          int color, String side) {
-        int nx = x;
-        int ny = y;
-        if ("left".equals(side)) {
-            nx--;
-        } else if ("right".equals(side)) {
-            nx++;
-        } else if ("top".equals(side)) {
-            ny--;
-        } else {
-            ny++;
-        }
-        if (nx >= 0 && ny >= 0 && nx < TILE_W && ny < TILE_H && component[ny][nx]) {
-            return;
-        }
-        float shade;
-        if ("left".equals(side)) {
-            shade = 0.30f;
-        } else if ("right".equals(side)) {
-            shade = 0.58f;
-        } else if ("top".equals(side)) {
-            shade = 0.50f;
-        } else {
-            shade = 0.32f;
-        }
-        addSideFace(x, y, 1f, 1f, zBase, zTop, color, side, shade);
-    }
-
-    private void addConnectedBoundaryBevel(boolean[][] component, int x, int y, float zTop,
-                                           boolean preview, String side) {
-        int nx = x;
-        int ny = y;
-        if ("left".equals(side)) {
-            nx--;
-        } else if ("right".equals(side)) {
-            nx++;
-        } else if ("top".equals(side)) {
-            ny--;
-        } else {
-            ny++;
-        }
-        if (nx >= 0 && ny >= 0 && nx < TILE_W && ny < TILE_H && component[ny][nx]) {
-            return;
-        }
-        float thickness = preview ? 0.070f : 0.085f;
-        float drop = preview ? 0.018f : 0.024f;
-        float x0 = x + 0.018f;
-        float y0 = y + 0.018f;
-        float x1 = x + 0.982f;
-        float y1 = y + 0.982f;
-        int color = "top".equals(side) ? 0xFF72AB21 : 0xFF2D650A;
-        float shade = "top".equals(side) ? 1.12f : "right".equals(side) ? 0.92f : 0.76f;
-        color = materialColor("beveledBlock", color);
-        if ("left".equals(side)) {
-            addQuadProjected(x0, y0, zTop - drop, x0 + thickness, y0, zTop,
-                    x0 + thickness, y1, zTop, x0, y1, zTop - drop, color, shade);
-        } else if ("right".equals(side)) {
-            addQuadProjected(x1 - thickness, y0, zTop, x1, y0, zTop - drop,
-                    x1, y1, zTop - drop, x1 - thickness, y1, zTop, color, shade);
-        } else if ("top".equals(side)) {
-            addQuadProjected(x0, y0, zTop - drop, x1, y0, zTop - drop,
-                    x1, y0 + thickness, zTop, x0, y0 + thickness, zTop, color, shade);
-        } else {
             addQuadProjected(x0, y1 - thickness, zTop, x1, y1 - thickness, zTop,
                     x1, y1, zTop - drop, x0, y1, zTop - drop, color, shade);
         }
@@ -1961,11 +1886,11 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     private void updateMvpMatrix() {
         Matrix.setIdentityM(modelMatrix, 0);
-        Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(sceneProfile.cameraYaw + viewYaw), 0f, 1f, 0f);
-        float authoredPitch = (sceneProfile.cameraPitch - CAMERA_PITCH_BASE) * CAMERA_PITCH_SCALE;
+        Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(camYaw() + viewYaw), 0f, 1f, 0f);
+        float authoredPitch = (camPitch() - CAMERA_PITCH_BASE) * CAMERA_PITCH_SCALE;
         Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(authoredPitch + viewPitch), 1f, 0f, 0f);
         Matrix.setLookAtM(viewMatrix, 0,
-                0f, -sceneProfile.depthLift * 7.2f, 35.8f,
+                0f, -camDepthLift() * 7.2f, 35.8f,
                 0f, 0f, 0f,
                 0f, 1f, 0f);
         Matrix.multiplyMM(tempMatrix, 0, viewMatrix, 0, modelMatrix, 0);
