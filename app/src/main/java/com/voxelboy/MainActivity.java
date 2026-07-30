@@ -1154,6 +1154,11 @@ public final class MainActivity extends Activity {
         return builder.toString();
     }
 
+    // Deliberately does not push the new profile to the renderer. An empty
+    // authored profile is a placeholder for the editor, not a statement that
+    // nothing on screen is scenery, and SceneModel reads isAuthored() as the
+    // latter - handing it over turns every tile into relief. The two therefore
+    // diverge until an edit is actually made; see the note in SceneModel.
     private void ensureEditableProfile() {
         if (currentSceneProfile == null || !currentSceneProfile.isAuthored()) {
             currentSceneProfile = SceneProfile.forRom(currentRom);
