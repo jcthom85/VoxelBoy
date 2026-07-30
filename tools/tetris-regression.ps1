@@ -33,9 +33,14 @@ function Get-AdbPath {
     return "adb"
 }
 
+# Captures once the picture has settled. Several Tetris screens carry blinking
+# cursor sprites, so a shot taken at a fixed offset lands on a different blink
+# phase run to run and the same state compares unequal to itself.
 function Save-Screenshot {
     param([string]$Path)
-    cmd /c "`"$adb`" -s $Device exec-out screencap -p > `"$Path`""
+    if (-not (Get-StableScreenshot -AdbPath $adb -Serial $Device -Destination $Path)) {
+        Write-Host "  WARNING: $Path never stopped changing" -ForegroundColor Yellow
+    }
 }
 
 function Pull-LatestCapture {

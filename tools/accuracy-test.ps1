@@ -112,12 +112,31 @@ function Set-SingleRom {
     Invoke-Adb $AdbPath -s $Serial shell "run-as $pkg sh -c 'rm -f files/roms/*'" | Out-Null
     Invoke-Adb $AdbPath -s $Serial shell "run-as $pkg sh -c 'cat /data/local/tmp/$RemoteName > files/roms/$RemoteName'" | Out-Null
     Invoke-Adb $AdbPath -s $Serial shell rm -f "/data/local/tmp/$RemoteName" | Out-Null
+    # The app also scans the external files dir, and prefers anything named
+    # "TETRIS" over everything else. A ROM left there by hand shadows the test
+    # ROM for the whole run, so every test silently measures that game instead -
+    # which is exactly what happened, and it looks like a dozen real failures.
+    Invoke-Adb $AdbPath -s $Serial shell "cd /sdcard/Android/data/$pkg/files/roms && rm -f *" | Out-Null
+    # Captures from a previous ROM would otherwise satisfy the settle check
+    # immediately, since a stale file never changes.
+    Invoke-Adb $AdbPath -s $Serial shell "cd $remoteCaptureDir && rm -f *" | Out-Null
 }
 
+# Only accepts a capture belonging to the ROM under test. Taking the newest
+# capture unconditionally accepted leftovers from an earlier ROM, and because a
+# stale file never changes it satisfied the settle check at once - so the gate
+# compared one ROM's screen against another ROM's golden.
 function Get-LatestCapturePng {
-    param([string]$AdbPath, [string]$Serial, [string]$Destination)
-    $latest = (Invoke-Adb $AdbPath -s $Serial shell "ls -t $remoteCaptureDir/*.png 2>/dev/null | head -n 1").Trim()
-    if (-not $latest -or $latest -match "No such file") { return $false }
+    param([string]$AdbPath, [string]$Serial, [string]$Destination, [string]$BaseName)
+    $listing = Invoke-Adb $AdbPath -s $Serial shell "ls -t $remoteCaptureDir/*.png 2>/dev/null"
+    if (-not $listing -or $listing -match "No such file") { return $false }
+    $latest = ""
+    foreach ($line in ($listing -split "`n")) {
+        $candidate = $line.Trim()
+        if (-not $candidate) { continue }
+        if ((Split-Path $candidate -Leaf).StartsWith("$BaseName-frame-")) { $latest = $candidate; break }
+    }
+    if (-not $latest) { return $false }
     Invoke-Adb $AdbPath -s $Serial pull $latest $Destination | Out-Null
     return (Test-Path $Destination)
 }
@@ -172,7 +191,7 @@ try {
             $waited += $pollSeconds
 
             if (Test-Path $actual) { Remove-Item $actual -Force }
-            if (-not (Get-LatestCapturePng $adb $Device $actual)) {
+            if (-not (Get-LatestCapturePng $adb $Device $actual (Get-CaptureBaseName $remoteName))) {
                 Write-Host "  no capture yet at ${waited}s, retrying..."
                 continue
             }

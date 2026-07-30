@@ -96,11 +96,36 @@ function Send-Command {
     Invoke-Adb $AdbPath $cmdArgs | Out-Null
 }
 
+# Waits until the app has actually loaded the ROM under test.
+#
+# Screenshot stability alone is not enough: when a load fails the app sits on a
+# blank screen, which is perfectly stable, and the gate then compares that blank
+# against the golden and reports a render regression. The app only writes a
+# scene capture when a ROM is loaded, and names it after that ROM, so a capture
+# with the expected name is proof the right ROM is running.
+function Wait-RomLoaded {
+    param([string]$AdbPath, [string]$Serial, [string]$BaseName, [int]$Attempts = 12)
+    $captureDir = "/sdcard/Android/data/$pkg/files/captures"
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        Invoke-Adb $AdbPath @('-s', $Serial, 'shell', "rm -f $captureDir/*") | Out-Null
+        Send-Command $AdbPath $Serial @("--ez", "voxelboy.captureScene", "true",
+            "--ei", "voxelboy.captureDelayMs", "0")
+        Start-Sleep -Milliseconds 900
+        $listing = Invoke-Adb $AdbPath @('-s', $Serial, 'shell',
+            "ls $captureDir/$BaseName-frame-*.json 2>/dev/null")
+        if ($listing -and $listing -notmatch "No such file") { return $true }
+    }
+    return $false
+}
+
+# Waits for the picture to stop changing rather than screenshotting after a
+# fixed sleep. A shot taken while the ROM is still loading is a blank surface,
+# and comparing that to a golden reports a render regression that is not real.
 function Get-Screenshot {
     param([string]$AdbPath, [string]$Serial, [string]$Destination)
-    Invoke-Adb $AdbPath @('-s', $Serial, 'shell', 'screencap', '-p', '/sdcard/vb-render.png') | Out-Null
-    if (Test-Path $Destination) { Remove-Item $Destination -Force }
-    Invoke-Adb $AdbPath @('-s', $Serial, 'pull', '/sdcard/vb-render.png', $Destination) | Out-Null
+    if (-not (Get-StableScreenshot -AdbPath $AdbPath -Serial $Serial -Destination $Destination)) {
+        Write-Host "  WARNING: screen never stopped changing; comparing last shot" -ForegroundColor Yellow
+    }
     return (Test-Path $Destination)
 }
 
@@ -167,9 +192,14 @@ try {
             Invoke-Adb $adb @('-s', $Device, 'shell', 'mkdir', '-p', $remoteStateDir) | Out-Null
             Invoke-Adb $adb @('-s', $Device, 'push', $localState, $remoteState) | Out-Null
 
-            # Launch, then pause so nothing advances while the state is restored.
+            # Launch, then wait for the ROM rather than assuming six seconds is
+            # enough - a slow load otherwise leaves a blank screen to compare.
             Send-Command $adb $Device @()
-            Start-Sleep -Seconds 6
+            Start-Sleep -Seconds 3
+            if (-not (Wait-RomLoaded $adb $Device (Get-CaptureBaseName (Split-Path $scene.Rom -Leaf)))) {
+                Write-Host "  ERROR: ROM never loaded" -ForegroundColor Red
+                continue
+            }
             Send-Command $adb $Device @("--ez", "voxelboy.pauseEmulation", "true")
             Start-Sleep -Seconds 1
             Send-Command $adb $Device @("--ez", "voxelboy.loadState", "true")

@@ -9,6 +9,70 @@
 
 $VoxelBoyDefaultAvd = "Medium_Phone_2"
 
+<#
+.SYNOPSIS
+Screenshots the device once the picture has stopped changing.
+
+.DESCRIPTION
+Taking one screenshot after a fixed sleep captures whatever happens to be on
+screen at that instant, which is not necessarily the frame under test: a slow
+ROM load yields a blank surface, and a golden comparison against that reports a
+render regression that does not exist. Capturing until two consecutive shots are
+byte-identical waits for the real thing instead of guessing how long it takes.
+
+Returns $true when a stable pair was captured, $false on timeout.
+#>
+# The app names its captures "<base>-frame-<n>", where base is the ROM file name
+# without its extension, run through RomInfo.stableBaseName: everything outside
+# [A-Za-z0-9._-] collapses to an underscore, so hyphens and dots are preserved.
+function Get-CaptureBaseName {
+    param([Parameter(Mandatory = $true)][string]$RomFileName)
+    $base = [IO.Path]::GetFileNameWithoutExtension($RomFileName)
+    return ($base -replace '[^A-Za-z0-9._-]+', '_')
+}
+
+function Get-StableScreenshot {
+    param(
+        [Parameter(Mandatory = $true)][string]$AdbPath,
+        [Parameter(Mandatory = $true)][string]$Serial,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        # Long enough to cover a cold ROM load; each attempt is one screencap.
+        [int]$Attempts = 20,
+        [int]$DelayMs = 400
+    )
+
+    $remote = "/sdcard/vb-stable-shot.png"
+    $previousHash = ""
+    # adb writes progress to stderr, which Windows PowerShell turns into a
+    # terminating NativeCommandError under the callers' ErrorActionPreference.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        for ($i = 0; $i -lt $Attempts; $i++) {
+            # Left unredirected on purpose: adb reports transfer progress on
+            # stderr, and both swallowing it (2>&1) and suppressing it (2>$null)
+            # made captures come back stale or empty here.
+            & $AdbPath -s $Serial shell screencap -p $remote | Out-Null
+            if (Test-Path $Destination) { Remove-Item $Destination -Force }
+            & $AdbPath -s $Serial pull $remote $Destination | Out-Null
+            if (-not (Test-Path $Destination)) {
+                Start-Sleep -Milliseconds $DelayMs
+                continue
+            }
+            $hash = (Get-FileHash $Destination -Algorithm SHA256).Hash
+            if ($hash -eq $previousHash) {
+                return $true
+            }
+            $previousHash = $hash
+            Start-Sleep -Milliseconds $DelayMs
+        }
+        return $false
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+}
+
 function Resolve-VoxelBoyDevice {
     param(
         [string]$AdbPath,
