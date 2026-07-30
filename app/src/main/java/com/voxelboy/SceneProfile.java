@@ -502,6 +502,7 @@ final class SceneProfile {
                 region.pixelBase = (float) object.optDouble("pixelBase", region.pixelBase);
             }
             region.enabled = object.optBoolean("enabled", true);
+            region.pixelDetailAll = object.optBoolean("pixelDetailAll", false);
             out.add(region);
         }
     }
@@ -762,6 +763,9 @@ final class SceneProfile {
             if (!region.enabled) {
                 object.put("enabled", false);
             }
+            if (region.pixelDetailAll) {
+                object.put("pixelDetailAll", true);
+            }
             array.put(object);
         }
         return array;
@@ -882,6 +886,12 @@ final class SceneProfile {
         float pixelBase = Float.NaN;
         /** False when the region only exists for states that enable it. */
         boolean enabled = true;
+        /**
+         * Treat every tile in the region as pixel detail, whatever its key.
+         * Menu and title screens draw their lettering from tile ranges that
+         * differ per screen, so enumerating a font list cannot cover them.
+         */
+        boolean pixelDetailAll;
 
         boolean contains(int x, int y) {
             return x >= x1 && x <= x2 && y >= y1 && y <= y2;

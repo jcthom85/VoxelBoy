@@ -297,8 +297,19 @@ public class SceneProfileTest {
         SceneProfile p = SceneProfile.fromJson(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
 
         assertEquals("gameplay", p.defaultState);
-        assertEquals(6, p.states.size());
         assertTrue(p.connectedBlockStyles.containsKey("tetrisSettledBlock"));
+
+        // Named rather than counted: adding a state should not fail this test,
+        // but losing one of the recognised screens should.
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (SceneState state : p.states) {
+            names.add(state.name);
+        }
+        for (String expected : new String[] {
+                "startup", "continue-menu", "game-type-menu",
+                "game-over", "pause", "tall-stack", "gameplay"}) {
+            assertTrue("missing state " + expected, names.contains(expected));
+        }
 
         // Startup swaps the gameplay layout for the full-screen text region.
         boolean sawFullScreenText = false;
@@ -314,7 +325,7 @@ public class SceneProfileTest {
 
         // The base profile also survives a round trip.
         SceneProfile again = roundTrip(p);
-        assertEquals(6, again.states.size());
+        assertEquals(p.states.size(), again.states.size());
     }
 
     @Test

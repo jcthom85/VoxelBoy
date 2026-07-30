@@ -52,6 +52,16 @@ public final class MainActivity extends Activity {
     private static final String EXTRA_RESUME_EMULATION = "voxelboy.resumeEmulation";
     private static final String EXTRA_STEP_FRAME = "voxelboy.stepFrame";
     private static final String EXTRA_CAPTURE_DELAY_MS = "voxelboy.captureDelayMs";
+    /**
+     * Button mask held while paused, using {@link NativeEmulator}'s bit order.
+     * Stepping frames with buttons held is the only way to drive the game
+     * deterministically; sending key events relies on wall-clock timing and
+     * cannot land on a chosen frame of a short animation.
+     */
+    private static final String EXTRA_SET_BUTTONS = "voxelboy.setButtons";
+    /** Frames to advance in one go, so a whole input can be applied at once. */
+    private static final String EXTRA_STEP_FRAMES = "voxelboy.stepFrames";
+    private static final int MAX_AUTOMATION_STEP_FRAMES = 600;
 
     private EmulationRuntime runtime;
     private GLSurfaceView glView;
@@ -296,8 +306,23 @@ public final class MainActivity extends Activity {
         if (!fromCreate && intent.getBooleanExtra(EXTRA_LOAD_STATE, false)) {
             handler.post(this::loadCompatibleState);
         }
+        // Buttons are set after the pause handling above, because pausing
+        // releases every button; setting them first would be undone.
+        if (intent.hasExtra(EXTRA_SET_BUTTONS)) {
+            final int mask = intent.getIntExtra(EXTRA_SET_BUTTONS, 0) & 0xFF;
+            handler.post(() -> runtime.setButtons(mask));
+        }
         if (intent.getBooleanExtra(EXTRA_STEP_FRAME, false)) {
             handler.post(runtime::stepFrameForAutomation);
+        }
+        int stepFrames = intent.getIntExtra(EXTRA_STEP_FRAMES, 0);
+        if (stepFrames > 0) {
+            final int frames = Math.min(stepFrames, MAX_AUTOMATION_STEP_FRAMES);
+            handler.post(() -> {
+                for (int i = 0; i < frames; i++) {
+                    runtime.stepFrameForAutomation();
+                }
+            });
         }
         if (intent.getBooleanExtra(EXTRA_SAVE_STATE, false)) {
             handler.post(this::saveCompatibleState);

@@ -52,7 +52,7 @@ final class SceneDecision {
                 || profile.water.contains(tileKey)
                 || profile.ui.contains(tileKey));
         boolean pixelDetail = profile.pixelDetail.contains(tileKey)
-                || (region != null && region.pixelDetail.contains(tileKey));
+                || (region != null && (region.pixelDetailAll || region.pixelDetail.contains(tileKey)));
         boolean voxelDetail = profile.voxelDetail.contains(tileKey)
                 || (region != null && region.voxelDetail.contains(tileKey));
         boolean voxelSolid = region != null && region.voxelSolid.contains(tileKey);

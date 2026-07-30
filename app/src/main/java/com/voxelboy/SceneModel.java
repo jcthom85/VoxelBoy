@@ -550,7 +550,7 @@ final class SceneModel {
     }
 
     private boolean pixelDetailFor(SceneProfile profile, SceneProfile.Region region, int key, int i) {
-        if (region != null && region.pixelDetail.contains(key)) {
+        if (region != null && (region.pixelDetailAll || region.pixelDetail.contains(key))) {
             return true;
         }
         if (!profile.pixelDetail.isEmpty()) {
