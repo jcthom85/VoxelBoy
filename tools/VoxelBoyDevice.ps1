@@ -37,12 +37,18 @@ function Get-StableScreenshot {
         [Parameter(Mandatory = $true)][string]$Serial,
         [Parameter(Mandatory = $true)][string]$Destination,
         # Long enough to cover a cold ROM load; each attempt is one screencap.
-        [int]$Attempts = 20,
-        [int]$DelayMs = 400
+        [int]$Attempts = 24,
+        [int]$DelayMs = 400,
+        # Two matching shots proved too few: a Tetris menu transition passed
+        # through an intermediate frame that survived two samples 400ms apart and
+        # was accepted as settled, which is the one run in four that disagreed
+        # with the other three.
+        [int]$RequiredRepeats = 3
     )
 
     $remote = "/sdcard/vb-stable-shot.png"
     $previousHash = ""
+    $repeats = 1
     # adb writes progress to stderr, which Windows PowerShell turns into a
     # terminating NativeCommandError under the callers' ErrorActionPreference.
     $previousPreference = $ErrorActionPreference
@@ -61,7 +67,13 @@ function Get-StableScreenshot {
             }
             $hash = (Get-FileHash $Destination -Algorithm SHA256).Hash
             if ($hash -eq $previousHash) {
-                return $true
+                $repeats++
+                if ($repeats -ge $RequiredRepeats) {
+                    return $true
+                }
+            }
+            else {
+                $repeats = 1
             }
             $previousHash = $hash
             Start-Sleep -Milliseconds $DelayMs

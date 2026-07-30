@@ -88,6 +88,10 @@ function Set-SingleRom {
     Invoke-Adb $AdbPath @('-s', $Serial, 'shell', 'run-as', $pkg, 'mkdir', '-p', 'files/roms') | Out-Null
     Invoke-Adb $AdbPath @('-s', $Serial, 'shell', "run-as $pkg sh -c 'rm -f files/roms/*'") | Out-Null
     Invoke-Adb $AdbPath @('-s', $Serial, 'shell', "run-as $pkg sh -c 'cat /data/local/tmp/$RemoteName > files/roms/$RemoteName'") | Out-Null
+    # The app also scans the external files dir and prefers anything named
+    # "TETRIS", so a ROM left there - tetris-regression.ps1 puts one there -
+    # shadows the scene under test and every golden compares the wrong game.
+    Invoke-Adb $AdbPath @('-s', $Serial, 'shell', "cd /sdcard/Android/data/$pkg/files/roms && rm -f *") | Out-Null
 }
 
 function Send-Command {

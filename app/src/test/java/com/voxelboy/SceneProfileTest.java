@@ -381,6 +381,37 @@ public class SceneProfileTest {
         assertEquals(p.states.size(), again.states.size());
     }
 
+    /**
+     * Every bundled profile has to parse, not just Tetris.
+     * {@code SceneProfileRepository} clears its whole list when any one of them
+     * throws, so a typo in a newly added profile silently drops the others too.
+     */
+    @Test
+    public void everyBundledProfileParses() throws Exception {
+        java.io.File dir = new java.io.File("src/main/assets/profiles");
+        if (!dir.isDirectory()) {
+            dir = new java.io.File("app/src/main/assets/profiles");
+        }
+        java.io.File[] files = dir.listFiles();
+        assertTrue("no bundled profiles found", files != null && files.length > 0);
+
+        int parsed = 0;
+        for (java.io.File file : files) {
+            if (!file.getName().endsWith(".json")) {
+                continue;
+            }
+            byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+            SceneProfile profile = SceneProfile.fromJson(
+                    new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(file.getName() + " must describe something", profile.describesScene());
+            // A profile that matches no ROM can never be selected.
+            assertFalse(file.getName() + " declares no matchCrc32", profile.crc32.isEmpty());
+            roundTrip(profile);
+            parsed++;
+        }
+        assertTrue("expected at least two bundled profiles", parsed >= 2);
+    }
+
     @Test
     public void malformedStateRejectsTheWholeProfile() {
         // Same contract as every other malformed field: fromJson throws and the

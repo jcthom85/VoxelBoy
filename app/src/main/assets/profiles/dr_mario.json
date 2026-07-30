@@ -1,0 +1,434 @@
+{
+    "name":  "Dr. Mario reference profile",
+    "matchCrc32":  [
+                       "10c98dd1"
+                   ],
+    "defaultState":  "gameplay",
+    "camera":  {
+                   "yaw":  0.09,
+                   "pitch":  1.46,
+                   "depthSkew":  0.12,
+                   "depthLift":  0.88,
+                   "scale":  1.105,
+                   "offsetX":  -0.015,
+                   "offsetY":  0.095
+               },
+    "flatHeight":  -0.003,
+    "spriteHeight":  0.105,
+    "floor":  [
+                  "13f",
+                  "ff",
+                  "fe"
+              ],
+    "ui":  [
+               "100",
+               "101",
+               "102",
+               "103",
+               "104",
+               "105",
+               "106",
+               "107",
+               "108",
+               "109",
+               "10a",
+               "10b",
+               "10c",
+               "10d",
+               "10e",
+               "10f",
+               "110",
+               "111",
+               "112",
+               "113",
+               "114",
+               "115",
+               "116",
+               "117",
+               "118",
+               "119",
+               "11a",
+               "11b",
+               "11c",
+               "11d",
+               "11e",
+               "11f",
+               "120",
+               "121",
+               "122",
+               "123",
+               "124",
+               "125",
+               "126",
+               "127",
+               "128",
+               "129"
+           ],
+    "pixelDetail":  [
+                        "100",
+                        "101",
+                        "102",
+                        "103",
+                        "104",
+                        "105",
+                        "106",
+                        "107",
+                        "108",
+                        "109",
+                        "10a",
+                        "10b",
+                        "10c",
+                        "10d",
+                        "10e",
+                        "10f",
+                        "110",
+                        "111",
+                        "112",
+                        "113",
+                        "114",
+                        "115",
+                        "116",
+                        "117",
+                        "118",
+                        "119",
+                        "11a",
+                        "11b",
+                        "11c",
+                        "11d",
+                        "11e",
+                        "11f",
+                        "120",
+                        "121",
+                        "122",
+                        "123",
+                        "124",
+                        "125",
+                        "126",
+                        "127",
+                        "128",
+                        "129"
+                    ],
+    "low":  [
+                "130",
+                "131",
+                "132",
+                "133",
+                "134",
+                "135",
+                "136",
+                "137",
+                "138",
+                "139",
+                "13a",
+                "13b",
+                "13c",
+                "13d",
+                "140",
+                "141",
+                "142",
+                "143",
+                "144",
+                "145",
+                "146",
+                "147",
+                "148",
+                "149",
+                "14a",
+                "14b",
+                "14c",
+                "14d",
+                "14e",
+                "14f",
+                "150",
+                "151",
+                "152",
+                "153",
+                "154",
+                "155",
+                "156",
+                "157",
+                "158",
+                "159",
+                "15a",
+                "15b",
+                "15c",
+                "15d"
+            ],
+    "heightOverrides":  {
+                            "130":  0.032,
+                            "131":  0.032,
+                            "132":  0.032,
+                            "133":  0.032,
+                            "134":  0.032,
+                            "135":  0.032,
+                            "136":  0.032,
+                            "137":  0.032,
+                            "138":  0.032,
+                            "139":  0.032,
+                            "13a":  0.032,
+                            "13b":  0.032,
+                            "13c":  0.032,
+                            "13d":  0.032,
+                            "140":  0.032,
+                            "141":  0.032,
+                            "142":  0.032,
+                            "143":  0.032,
+                            "144":  0.032,
+                            "145":  0.032,
+                            "146":  0.032,
+                            "147":  0.032,
+                            "148":  0.032,
+                            "149":  0.032,
+                            "14a":  0.032,
+                            "14b":  0.032,
+                            "14c":  0.032,
+                            "14d":  0.032,
+                            "14e":  0.032,
+                            "14f":  0.032,
+                            "150":  0.032,
+                            "151":  0.032,
+                            "152":  0.032,
+                            "153":  0.032,
+                            "154":  0.032,
+                            "155":  0.032,
+                            "156":  0.032,
+                            "157":  0.032,
+                            "158":  0.032,
+                            "159":  0.032,
+                            "15a":  0.032,
+                            "15b":  0.032,
+                            "15c":  0.032,
+                            "15d":  0.032
+                        },
+    "connectedModels":  [
+                            "virusRed",
+                            "virusYellow",
+                            "virusBlue"
+                        ],
+    "connectedBlockStyles":  {
+                                 "virusRed":  {
+                                                  "zBase":  -0.01,
+                                                  "zTop":  0.12,
+                                                  "baseColor":  "#ff7a3a12",
+                                                  "topInset":  0.02,
+                                                  "mergedTopShade":  1.2,
+                                                  "shadowSpread":  0.09,
+                                                  "shadowDrop":  0.04,
+                                                  "shadowColor":  "#50000000",
+                                                  "contactDrop":  0.05,
+                                                  "contactCenterColor":  "#2c000000",
+                                                  "contactEdgeColor":  "#1e000000",
+                                                  "rimInset":  0.058,
+                                                  "rimThickness":  0.08,
+                                                  "rimLift":  0.012,
+                                                  "rimLightColor":  "#a8d08a3a",
+                                                  "rimDarkColor":  "#99102003",
+                                                  "rimSideColor":  "#ff4a2208",
+                                                  "capSize":  0.15,
+                                                  "capLightColor":  "#a8d08a3a",
+                                                  "capDarkColor":  "#bb102003",
+                                                  "sideLeftShade":  0.2,
+                                                  "sideRightShade":  0.56,
+                                                  "sideBackShade":  0.48,
+                                                  "sideFrontShade":  0.2,
+                                                  "bevelThickness":  0.1,
+                                                  "bevelDrop":  0.032,
+                                                  "bevelTopColor":  "#ffb2591f",
+                                                  "bevelSideColor":  "#ff4a2208",
+                                                  "bevelTopShade":  1.04,
+                                                  "bevelRightShade":  0.78,
+                                                  "bevelFrontShade":  0.54
+                                              },
+                                 "virusYellow":  {
+                                                     "zBase":  -0.01,
+                                                     "zTop":  0.12,
+                                                     "baseColor":  "#ff8a7a12",
+                                                     "topInset":  0.02,
+                                                     "mergedTopShade":  1.2,
+                                                     "shadowSpread":  0.09,
+                                                     "shadowDrop":  0.04,
+                                                     "shadowColor":  "#50000000",
+                                                     "contactDrop":  0.05,
+                                                     "contactCenterColor":  "#2c000000",
+                                                     "contactEdgeColor":  "#1e000000",
+                                                     "rimInset":  0.058,
+                                                     "rimThickness":  0.08,
+                                                     "rimLift":  0.012,
+                                                     "rimLightColor":  "#a8e0d040",
+                                                     "rimDarkColor":  "#99102003",
+                                                     "rimSideColor":  "#ff54480a",
+                                                     "capSize":  0.15,
+                                                     "capLightColor":  "#a8e0d040",
+                                                     "capDarkColor":  "#bb102003",
+                                                     "sideLeftShade":  0.2,
+                                                     "sideRightShade":  0.56,
+                                                     "sideBackShade":  0.48,
+                                                     "sideFrontShade":  0.2,
+                                                     "bevelThickness":  0.1,
+                                                     "bevelDrop":  0.032,
+                                                     "bevelTopColor":  "#ffc0aa22",
+                                                     "bevelSideColor":  "#ff54480a",
+                                                     "bevelTopShade":  1.04,
+                                                     "bevelRightShade":  0.78,
+                                                     "bevelFrontShade":  0.54
+                                                 },
+                                 "virusBlue":  {
+                                                   "zBase":  -0.01,
+                                                   "zTop":  0.12,
+                                                   "baseColor":  "#ff2a4a7a",
+                                                   "topInset":  0.02,
+                                                   "mergedTopShade":  1.2,
+                                                   "shadowSpread":  0.09,
+                                                   "shadowDrop":  0.04,
+                                                   "shadowColor":  "#50000000",
+                                                   "contactDrop":  0.05,
+                                                   "contactCenterColor":  "#2c000000",
+                                                   "contactEdgeColor":  "#1e000000",
+                                                   "rimInset":  0.058,
+                                                   "rimThickness":  0.08,
+                                                   "rimLift":  0.012,
+                                                   "rimLightColor":  "#a83a7ad0",
+                                                   "rimDarkColor":  "#99102003",
+                                                   "rimSideColor":  "#ff16294a",
+                                                   "capSize":  0.15,
+                                                   "capLightColor":  "#a83a7ad0",
+                                                   "capDarkColor":  "#bb102003",
+                                                   "sideLeftShade":  0.2,
+                                                   "sideRightShade":  0.56,
+                                                   "sideBackShade":  0.48,
+                                                   "sideFrontShade":  0.2,
+                                                   "bevelThickness":  0.1,
+                                                   "bevelDrop":  0.032,
+                                                   "bevelTopColor":  "#ff3f6cb2",
+                                                   "bevelSideColor":  "#ff16294a",
+                                                   "bevelTopShade":  1.04,
+                                                   "bevelRightShade":  0.78,
+                                                   "bevelFrontShade":  0.54
+                                               }
+                             },
+    "modelTiles":  {
+                       "e0":  "virusRed",
+                       "e1":  "virusYellow",
+                       "e2":  "virusBlue"
+                   },
+    "tileModels":  {
+
+                   },
+    "placedModels":  [
+
+                     ],
+    "regions":  [
+                    {
+                        "name":  "full screen text",
+                        "enabled":  false,
+                        "x":  0,
+                        "y":  0,
+                        "width":  20,
+                        "h":  18,
+                        "pixelDetailAll":  true
+                    },
+                    {
+                        "name":  "bottle interior",
+                        "x":  2,
+                        "y":  2,
+                        "width":  8,
+                        "h":  15,
+                        "heightOverrides":  {
+                                                "ff":  -0.055
+                                            }
+                    },
+                    {
+                        "name":  "hud panel",
+                        "x":  11,
+                        "y":  0,
+                        "width":  9,
+                        "h":  18,
+                        "heightOverrides":  {
+                                                "fe":  -0.01
+                                            }
+                    }
+                ],
+    "states":  [
+                   {
+                       "name":  "title",
+                       "priority":  30,
+                       "match":  {
+                                     "all":  [
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  4,
+                                                                    "y":  12,
+                                                                    "key":  "0101"
+                                                                }
+                                                 },
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  4,
+                                                                    "y":  13,
+                                                                    "key":  "0102"
+                                                                }
+                                                 },
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  6,
+                                                                    "y":  12,
+                                                                    "key":  "0119"
+                                                                }
+                                                 },
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  1,
+                                                                    "y":  2,
+                                                                    "key":  "0156"
+                                                                }
+                                                 }
+                                             ]
+                                 },
+                       "apply":  {
+                                     "enableRegions":  [
+                                                           "full screen text"
+                                                       ],
+                                     "disableRegions":  [
+                                                            "bottle interior",
+                                                            "hud panel"
+                                                        ],
+                                     "camera":  {
+                                                    "pitch":  1.34,
+                                                    "depthSkew":  0.045,
+                                                    "scale":  1,
+                                                    "offsetX":  0,
+                                                    "offsetY":  0
+                                                }
+                                 }
+                   },
+                   {
+                       "name":  "gameplay",
+                       "priority":  0,
+                       "match":  {
+                                     "all":  [
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  1,
+                                                                    "y":  4,
+                                                                    "key":  "0133"
+                                                                }
+                                                 },
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  10,
+                                                                    "y":  4,
+                                                                    "key":  "0134"
+                                                                }
+                                                 },
+                                                 {
+                                                     "tileAt":  {
+                                                                    "x":  2,
+                                                                    "y":  17,
+                                                                    "key":  "0136"
+                                                                }
+                                                 }
+                                             ]
+                                 }
+                   }
+               ]
+}
