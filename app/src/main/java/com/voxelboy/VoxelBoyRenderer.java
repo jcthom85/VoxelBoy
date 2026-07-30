@@ -75,6 +75,19 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private int spriteCursor;
     private final float[][] passVertices = new float[PASS_COUNT][MAX_FLOATS];
     private final int[] passVertexCounts = new int[PASS_COUNT];
+    /** Authored geometry that only the profile, state, pan and viewport affect. */
+    private final StaticGeometryCache staticGeometry =
+            new StaticGeometryCache(PASS_COUNT, FLOATS_PER_VERTEX);
+    /** While true, {@link #addVertex} writes into the static cache. */
+    private boolean emittingStatic;
+    /** Bumped whenever the profile object or its fields may have changed. */
+    private int profileGeneration;
+    private int viewportWidth;
+    private int viewportHeight;
+    /** Vertex offset and count of each pass inside the static VBO. */
+    private final int[] staticPassFirst = new int[PASS_COUNT];
+    private final int[] staticPassCount = new int[PASS_COUNT];
+    private boolean staticUploadPending;
     private final FloatBuffer vertexBuffer = ByteBuffer
             .allocateDirect(MAX_FLOATS * 4)
             .order(ByteOrder.nativeOrder())
@@ -83,6 +96,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private int program;
     private int vao;
     private int vbo;
+    private int staticVao;
+    private int staticVbo;
     private String vertexShaderSource;
     private String fragmentShaderSource;
     private int aPosition;
@@ -129,6 +144,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         this.sceneProfile = sceneProfile == null ? SceneProfile.NONE : sceneProfile;
         // Settled per-tile heights belong to the previous game.
         model.resetHistory();
+        // Every camera edit in the UI mutates the profile in place and then calls
+        // this, so bumping here covers both swapping profiles and retuning one.
+        profileGeneration++;
+        staticGeometry.invalidate();
     }
 
     void setViewTransform(float offsetX, float offsetY, float yaw, float pitch) {
@@ -166,7 +185,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                 + ", sprites " + spriteCount
                 + ", models " + sceneProfile.tileModels.size()
                 + "/" + sceneProfile.placedModels.size()
-                + ", vertices " + vertexCount;
+                + ", vertices " + vertexCount
+                + " +" + staticGeometry.totalVertices() + " static"
+                + " (rebuilds " + staticGeometry.rebuildCount() + ")";
     }
 
     @Override
@@ -191,6 +212,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         GLES20.glViewport(0, 0, width, height);
         float aspect = height == 0 ? 1f : width / (float) height;
         Matrix.perspectiveM(projectionMatrix, 0, 56.0f, aspect, 4.0f, 90.0f);
+        viewportWidth = width;
+        viewportHeight = height;
     }
 
     @Override
@@ -230,10 +253,15 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         model.update(sceneData, sceneProfile, profile);
         activeApply = sceneProfile.applyFor(model.activeStateName());
 
+        // Placed models are authored scenery, identical until the profile, the
+        // active state, the pan or the viewport changes. Building them here keeps
+        // them ahead of the dynamic geometry of the same pass, which is the order
+        // they were emitted in before they were cached.
+        ensureStaticGeometry(tileStart);
+
         currentPass = PASS_FLOOR;
         addFlatSurfaces(tileStart);
         currentPass = PASS_GEOMETRY;
-        addPlacedModels(tileStart, false);
         addConnectedBlockMeshes(tileStart);
 
         for (int y = 0; y < TILE_H; y++) {
@@ -287,9 +315,79 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         addVoxelDetail(tileStart);
         currentPass = PASS_SPRITES;
         addSprites();
+        currentPass = PASS_GEOMETRY;
+    }
+
+    /**
+     * Rebuilds the cached authored geometry when, and only when, one of its real
+     * inputs has changed. Both placed-model layers are emitted here; the per-pass
+     * split keeps the background layer in PASS_GEOMETRY and the foreground layer
+     * in PASS_FOREGROUND, so draw order is unchanged.
+     *
+     * <p>A profile whose placed models cull against neighbouring tiles would read
+     * the emulated frame and so cannot be cached; such a profile is emitted every
+     * frame instead, exactly as before.
+     */
+    private void ensureStaticGeometry(int tileStart) {
+        String state = model.activeStateName();
+        if (placedModelsReadFrameData()) {
+            staticGeometry.invalidate();
+            currentPass = PASS_GEOMETRY;
+            addPlacedModels(tileStart, false);
+            currentPass = PASS_FOREGROUND;
+            addPlacedModels(tileStart, true);
+            currentPass = PASS_GEOMETRY;
+            return;
+        }
+        if (staticGeometry.matches(profileGeneration, state,
+                viewportWidth, viewportHeight, viewOffsetX, viewOffsetY)) {
+            return;
+        }
+        staticGeometry.beginRebuild(profileGeneration, state,
+                viewportWidth, viewportHeight, viewOffsetX, viewOffsetY);
+        emittingStatic = true;
+        currentPass = PASS_GEOMETRY;
+        addPlacedModels(tileStart, false);
         currentPass = PASS_FOREGROUND;
         addPlacedModels(tileStart, true);
         currentPass = PASS_GEOMETRY;
+        emittingStatic = false;
+        staticGeometry.endRebuild();
+        // Overflow means the cache could not hold the scenery. Fall back to
+        // emitting it dynamically this frame rather than losing geometry.
+        if (staticGeometry.hasOverflowed()) {
+            currentPass = PASS_GEOMETRY;
+            addPlacedModels(tileStart, false);
+            currentPass = PASS_FOREGROUND;
+            addPlacedModels(tileStart, true);
+            currentPass = PASS_GEOMETRY;
+            return;
+        }
+        staticUploadPending = true;
+    }
+
+    /**
+     * True when any enabled placed model's parts depend on neighbouring tiles.
+     * Only {@code cullSameModelSides} qualifies: it is honoured for placed models
+     * and reads the tilemap, whereas {@code openSide} is consulted only on the
+     * tile-culling path that placed models do not take.
+     */
+    private boolean placedModelsReadFrameData() {
+        java.util.List<SceneProfile.PlacedModel> placedModels =
+                sceneProfile.placedModelsFor(model.activeStateName());
+        for (int i = 0; i < placedModels.size(); i++) {
+            SceneProfile.TileModel tileModel =
+                    sceneProfile.tileModels.get(placedModels.get(i).model);
+            if (tileModel == null) {
+                continue;
+            }
+            for (int j = 0; j < tileModel.parts.size(); j++) {
+                if (tileModel.parts.get(j).cullSameModelSides) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void addFlatSurfaces(int tileStart) {
@@ -852,6 +950,8 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         vertexCount = 0;
         Arrays.fill(passVertexCounts, 0);
         activeApply = null;
+        // No ROM is resolved, so any cached scenery belongs to a previous one.
+        staticGeometry.invalidate();
         currentPass = PASS_GEOMETRY;
         for (int y = 0; y < TILE_H; y++) {
             for (int x = TILE_W - 1; x >= 0; x--) {
@@ -1900,12 +2000,28 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private void addVertex(float x, float y, float depth, float nx, float ny, float nz,
                            int argb, float shade) {
         int pass = currentPass < 0 || currentPass >= PASS_COUNT ? PASS_GEOMETRY : currentPass;
+        if (emittingStatic) {
+            int staticOffset = staticGeometry.reserve(pass);
+            if (staticOffset < 0) {
+                return;
+            }
+            writeVertex(staticGeometry.verticesFor(pass), staticOffset,
+                    x, y, depth, nx, ny, nz, argb, shade);
+            return;
+        }
         int passVertexCount = passVertexCounts[pass];
         if (passVertexCount >= MAX_VERTICES) {
             return;
         }
         int offset = passVertexCount * FLOATS_PER_VERTEX;
-        float[] vertices = passVertices[pass];
+        writeVertex(passVertices[pass], offset, x, y, depth, nx, ny, nz, argb, shade);
+        passVertexCounts[pass] = passVertexCount + 1;
+        vertexCount++;
+    }
+
+    private static void writeVertex(float[] vertices, int offset,
+                                    float x, float y, float depth,
+                                    float nx, float ny, float nz, int argb, float shade) {
         vertices[offset] = x;
         vertices[offset + 1] = y;
         vertices[offset + 2] = depth;
@@ -1916,8 +2032,6 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         vertices[offset + 7] = nx;
         vertices[offset + 8] = ny;
         vertices[offset + 9] = nz;
-        passVertexCounts[pass] = passVertexCount + 1;
-        vertexCount++;
     }
 
     private void drawVertices() {
@@ -1926,31 +2040,75 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0);
         GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0);
 
-        GLES30.glBindVertexArray(vao);
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+        uploadStaticGeometryIfNeeded();
+
         for (int pass = 0; pass < PASS_COUNT; pass++) {
+            int staticCount = staticGeometry.isValid() ? staticPassCount[pass] : 0;
             int count = passVertexCounts[pass];
-            if (count <= 0) {
+            if (staticCount <= 0 && count <= 0) {
                 continue;
             }
             configureDepthForPass(pass);
 
-            int floats = count * FLOATS_PER_VERTEX;
-            vertexBuffer.clear();
-            vertexBuffer.put(passVertices[pass], 0, floats);
-            vertexBuffer.position(0);
-            // Reallocating rather than updating in place lets the driver hand
-            // back fresh storage instead of stalling on the in-flight draw.
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, floats * 4, vertexBuffer,
-                    GLES30.GL_STREAM_DRAW);
-
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, count);
+            // Cached scenery goes down first: it is the order the placed models
+            // were emitted in before caching, and blended fragments depend on it.
+            if (staticCount > 0) {
+                GLES30.glBindVertexArray(staticVao);
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, staticPassFirst[pass], staticCount);
+            }
+            if (count > 0) {
+                GLES30.glBindVertexArray(vao);
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+                int floats = count * FLOATS_PER_VERTEX;
+                vertexBuffer.clear();
+                vertexBuffer.put(passVertices[pass], 0, floats);
+                vertexBuffer.position(0);
+                // Reallocating rather than updating in place lets the driver hand
+                // back fresh storage instead of stalling on the in-flight draw.
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, floats * 4, vertexBuffer,
+                        GLES30.GL_STREAM_DRAW);
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, count);
+            }
         }
         GLES30.glBindVertexArray(0);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
 
         GLES20.glDepthMask(true);
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+    }
+
+    /**
+     * Packs every pass's cached geometry into one buffer and uploads it once.
+     * Runs only after a rebuild, so a steady scene never re-uploads scenery.
+     */
+    private void uploadStaticGeometryIfNeeded() {
+        if (!staticUploadPending) {
+            return;
+        }
+        staticUploadPending = false;
+        int total = 0;
+        for (int pass = 0; pass < PASS_COUNT; pass++) {
+            staticPassFirst[pass] = total;
+            staticPassCount[pass] = staticGeometry.countFor(pass);
+            total += staticPassCount[pass];
+        }
+        if (total <= 0) {
+            return;
+        }
+        vertexBuffer.clear();
+        for (int pass = 0; pass < PASS_COUNT; pass++) {
+            int count = staticPassCount[pass];
+            if (count > 0) {
+                vertexBuffer.put(staticGeometry.verticesFor(pass), 0, count * FLOATS_PER_VERTEX);
+            }
+        }
+        vertexBuffer.position(0);
+        GLES30.glBindVertexArray(staticVao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, staticVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, total * FLOATS_PER_VERTEX * 4,
+                vertexBuffer, GLES30.GL_STATIC_DRAW);
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
     }
 
     private void configureDepthForPass(int pass) {
@@ -2011,10 +2169,27 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         vbo = ids[0];
         GLES30.glGenVertexArrays(1, ids, 0);
         vao = ids[0];
+        bindVertexLayout(vao, vbo, MAX_FLOATS * 4, GLES30.GL_STREAM_DRAW);
 
-        GLES30.glBindVertexArray(vao);
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, MAX_FLOATS * 4, null, GLES30.GL_STREAM_DRAW);
+        // A second buffer for authored scenery. It keeps its own storage so a
+        // steady scene never re-uploads it, and STATIC_DRAW tells the driver so.
+        GLES30.glGenBuffers(1, ids, 0);
+        staticVbo = ids[0];
+        GLES30.glGenVertexArrays(1, ids, 0);
+        staticVao = ids[0];
+        bindVertexLayout(staticVao, staticVbo,
+                StaticGeometryCache.MAX_VERTICES_PER_PASS * FLOATS_PER_VERTEX * 4,
+                GLES30.GL_STATIC_DRAW);
+
+        // The cached scenery cannot survive a context loss; force a rebuild.
+        staticGeometry.invalidate();
+        staticUploadPending = false;
+    }
+
+    private void bindVertexLayout(int vertexArray, int buffer, int sizeBytes, int usage) {
+        GLES30.glBindVertexArray(vertexArray);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, sizeBytes, null, usage);
 
         int stride = FLOATS_PER_VERTEX * 4;
         GLES30.glVertexAttribPointer(aPosition, 3, GLES30.GL_FLOAT, false, stride, 0);
