@@ -282,8 +282,32 @@ final class SceneProfile {
         return style == null ? ConnectedBlockStyle.DEFAULT : style;
     }
 
+    /**
+     * Whether this is a real profile object rather than the shared heuristic
+     * placeholder. The editor asks this to decide whether it has somewhere to
+     * write; it says nothing about whether the profile describes anything yet.
+     */
     boolean isAuthored() {
         return this != NONE;
+    }
+
+    /**
+     * Whether an author has actually classified anything on screen.
+     *
+     * <p>Kept separate from {@link #isAuthored()} because the two answer
+     * different questions, and conflating them was a real bug: an empty profile
+     * created so the editor has a target would otherwise claim the author had
+     * decided nothing on screen is scenery, which suppresses the heuristic flat
+     * floor and turns every tile into relief.
+     */
+    boolean describesScene() {
+        return !floor.isEmpty() || !water.isEmpty() || !ui.isEmpty()
+                || !low.isEmpty() || !mid.isEmpty() || !high.isEmpty()
+                || !solid.isEmpty() || !hidden.isEmpty()
+                || !pixelDetail.isEmpty() || !voxelDetail.isEmpty()
+                || !heightOverrides.isEmpty() || !modelTiles.isEmpty()
+                || !regions.isEmpty() || !placedModels.isEmpty()
+                || !states.isEmpty();
     }
 
     String toJson() throws Exception {

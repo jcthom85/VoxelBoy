@@ -178,7 +178,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     String debugSummary() {
-        String source = sceneProfile.isAuthored() ? sceneProfile.name : "heuristic";
+        // An empty profile still renders from the heuristics, so name it that
+        // way rather than by the profile object that happens to exist.
+        String source = sceneProfile.describesScene() ? sceneProfile.name : "heuristic";
         return source + ", " + model.summary()
                 + ", flat " + flatSurfaceCount
                 + ", raised " + raisedTileCount

@@ -1154,11 +1154,18 @@ public final class MainActivity extends Activity {
         return builder.toString();
     }
 
-    // Deliberately does not push the new profile to the renderer. An empty
-    // authored profile is a placeholder for the editor, not a statement that
-    // nothing on screen is scenery, and SceneModel reads isAuthored() as the
-    // latter - handing it over turns every tile into relief. The two therefore
-    // diverge until an edit is actually made; see the note in SceneModel.
+    /**
+     * Swaps the shared heuristic placeholder for a profile the editor can write
+     * into.
+     *
+     * <p>Deliberately does not hand it to the renderer. {@link
+     * VoxelBoyRenderer#setSceneProfile} drops the settled per-tile heights, and
+     * this runs often enough that doing so mid-sequence changed the rendered
+     * result and cost the render goldens their determinism. The renderer keeps
+     * the heuristic profile until a real edit is made, which draws the same
+     * frame either way now that an empty profile no longer suppresses the
+     * heuristics - see {@link SceneProfile#describesScene()}.
+     */
     private void ensureEditableProfile() {
         if (currentSceneProfile == null || !currentSceneProfile.isAuthored()) {
             currentSceneProfile = SceneProfile.forRom(currentRom);

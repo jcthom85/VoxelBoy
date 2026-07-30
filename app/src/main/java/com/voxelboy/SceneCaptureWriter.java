@@ -101,6 +101,9 @@ final class SceneCaptureWriter {
         }
         object.put("name", profile.name);
         object.put("authored", profile.isAuthored());
+        // Reported separately: a profile can exist for the editor and still
+        // describe nothing, in which case the heuristics are what drew the frame.
+        object.put("describesScene", profile.describesScene());
         object.put("floor", hexArray(profile.floor));
         object.put("water", hexArray(profile.water));
         object.put("ui", hexArray(profile.ui));

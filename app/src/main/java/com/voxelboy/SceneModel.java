@@ -460,9 +460,12 @@ final class SceneModel {
         boolean floor = floorStateFor(key);
         if (floor) {
             role[i] = ROLE_FLOOR;
-            // An authored profile that says nothing about a tile means it is not
-            // scenery, so only unauthored profiles get a heuristic flat floor.
-            if (!profile.isAuthored()) {
+            // A profile that classifies tiles and still says nothing about this
+            // one means it is not scenery, so it keeps its relief. The test is
+            // whether the profile describes anything at all, not merely whether
+            // a profile object exists - an empty one the editor created is not
+            // an author's decision about the scene.
+            if (!profile.describesScene()) {
                 flags[i] |= FLAG_FLAT;
             }
         } else {

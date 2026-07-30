@@ -189,6 +189,59 @@ public class SceneProfileTest {
         assertTrue(!SceneProfile.NONE.isAuthored());
     }
 
+    // --- existing vs describing ------------------------------------------
+
+    @Test
+    public void anEmptyProfileExistsButDescribesNothing() {
+        // The editor needs somewhere to write before anything is authored; that
+        // placeholder must not be read as "the author decided this scene".
+        SceneProfile placeholder = SceneProfile.forRom(null);
+        assertTrue(placeholder.isAuthored());
+        assertFalse(placeholder.describesScene());
+
+        assertFalse(SceneProfile.NONE.isAuthored());
+        assertFalse(SceneProfile.NONE.describesScene());
+    }
+
+    @Test
+    public void anyClassifyingRuleMakesAProfileDescribeTheScene() throws Exception {
+        assertTrue(SceneProfile.fromJson("{\"name\":\"a\",\"floor\":[\"2f\"]}").describesScene());
+        assertTrue(SceneProfile.fromJson("{\"name\":\"a\",\"hidden\":[\"2f\"]}").describesScene());
+        assertTrue(SceneProfile.fromJson(
+                "{\"name\":\"a\",\"heightOverrides\":{\"2f\":0.5}}").describesScene());
+        assertTrue(SceneProfile.fromJson(
+                "{\"name\":\"a\",\"regions\":[{\"name\":\"r\",\"x\":0,\"y\":0,\"width\":2,\"h\":2}]}")
+                .describesScene());
+        // Camera tuning alone is presentation, not a decision about tiles.
+        assertFalse(SceneProfile.fromJson(
+                "{\"name\":\"a\",\"camera\":{\"pitch\":1.2}}").describesScene());
+    }
+
+    @Test
+    public void anEmptyProfileStillGetsTheHeuristicFlatFloor() {
+        // The bug this separates out: handing the editor's placeholder to the
+        // renderer turned every tile into relief.
+        int[] data = new int[NativeEmulator.SCENE_INT_COUNT];
+        for (int i = 0; i < SceneModel.TILE_COUNT; i++) {
+            int o = NativeEmulator.SCENE_HEADER_INTS + i * NativeEmulator.SCENE_TILE_INTS;
+            data[o] = 0x40;
+            data[o + 4] = 0xFF808080;
+            data[o + 6] = TileKey.fromLegacyTileId(0x40);
+        }
+
+        SceneModel model = new SceneModel();
+        model.update(data, SceneProfile.forRom(null), RomProfile.GENERIC);
+        assertTrue("placeholder profile must not suppress the heuristic floor",
+                model.has(5, 5, SceneModel.FLAG_FLAT));
+
+        // A profile that does classify tiles keeps the old behaviour.
+        SceneProfile authored = SceneProfile.forRom(null);
+        authored.solid.add(TileKey.fromLegacyTileId(0xEE));
+        model.update(data, authored, RomProfile.GENERIC);
+        assertFalse("a describing profile still owns the scene",
+                model.has(5, 5, SceneModel.FLAG_FLAT));
+    }
+
     // --- named states -----------------------------------------------------
 
     private static final String STATES_JSON = "{\"name\":\"s\",\"defaultState\":\"gameplay\",\"states\":["
