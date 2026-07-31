@@ -305,16 +305,32 @@ Tetris. It carried over without renderer changes to a game with an 8x15 bottle r
 well, three colours of settled piece rather than one, and signed tile addressing - which puts its
 tiles, including the same font glyphs, at completely different `TileKey` values.
 
+### What is not inferable from one frame
+
+"This screen is flat artwork" was the strongest inference candidate, and measuring it across both
+games disproved it. Neither tile-key diversity, nor the share of the screen taken by the most common
+key, nor visible sprite count, nor the absence of scrolling separates an artwork screen from a
+gameplay screen - the distributions overlap, and between games they invert:
+
+| screen | distinct keys | most common key | sprites |
+| --- | --- | --- | --- |
+| Tetris startup | 112 | 14.4% | 1 |
+| Tetris continue-menu | 62 | 27.5% | 0 |
+| Tetris gameplay | 46 | 55.0% | 8 |
+| Dr. Mario title | 96 | **47.8%** | 1 |
+| Dr. Mario gameplay | 71 | **21.7%** | 26 |
+
+Dr. Mario's title screen looks, by every one of these measures, more like Tetris's gameplay than
+like Tetris's title. Whether a screen is a menu is a fact about the game's design, not a property
+recoverable from one frame's statistics, so it stays declared - which is what named states are for.
+
+The scaling problem is therefore not runtime inference. It is the cost of authoring, and that is
+attacked by tooling: see `tools/propose-state-anchors.ps1`.
+
 ## Next Milestone
 
-Both profiles are authored entirely by hand. That does not scale to a catalogue, and inferring tile
-semantics from behaviour is the point of the project. The next step is to derive what is currently
-written out:
-
-1. Promote recurring rules into inference. The strongest candidate, seen on both games: a screen
-   that is flat artwork end to end wants every tile treated as surface detail, which is currently
-   the hand-set `pixelDetailAll`. A weaker one: settled pieces are background tilemap while falling
-   pieces are OAM sprites, which held for Tetris and Dr. Mario alike.
+1. Grow anchor proposal into full state scaffolding - regions and camera framing suggested from
+   captures, not just match rules.
 2. Replace the connected-block style vocabulary. Its fields are named for Tetris's beveled square
    blocks - bevel, cap, rim, silhouette - and describe Dr. Mario's viruses and capsules poorly even
    though the mechanism routes them correctly. This is the one place the second game found the
