@@ -121,8 +121,15 @@ public final class MainActivity extends Activity {
         @Override
         public void run() {
             if (currentRom != null && runtime != null && runtime.isRomLoaded()) {
-                updateStatus(currentRom.title + " - " + ProfileMatcher.match(currentRom).name
-                        + " - " + runtime.timingSummary() + " - " + renderer.debugSummary() + currentLoadDetails);
+                String summary = currentRom.title + " - " + ProfileMatcher.match(currentRom).name
+                        + " - " + runtime.timingSummary() + " - " + renderer.debugSummary() + currentLoadDetails;
+                updateStatus(summary);
+                // Also logged, because the status view is GONE outside dev mode
+                // and so invisible to uiautomator - which is the only way to
+                // read timings back from a physical device.
+                if (BuildConfig.DEBUG) {
+                    Log.i(TAG, summary);
+                }
                 if (editorOverlay != null && devMode) {
                     renderer.copySceneData(sceneSnapshot);
                     editorOverlay.setSceneData(sceneSnapshot);

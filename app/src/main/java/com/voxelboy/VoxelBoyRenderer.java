@@ -12,6 +12,7 @@ import java.nio.FloatBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -84,6 +85,14 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     private int profileGeneration;
     private int viewportWidth;
     private int viewportHeight;
+    // Render-thread frame timing. dumpsys gfxinfo reports the View system, which
+    // says nothing about a GLSurfaceView drawing on its own thread, so the only
+    // way to know what the renderer actually costs is to measure it here.
+    private long frameWindowStartNanos;
+    private int frameWindowCount;
+    private long frameWorstNanos;
+    private volatile float renderFps;
+    private volatile float renderWorstMs;
     /** Vertex offset and count of each pass inside the static VBO. */
     private final int[] staticPassFirst = new int[PASS_COUNT];
     private final int[] staticPassCount = new int[PASS_COUNT];
@@ -189,7 +198,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
                 + "/" + sceneProfile.placedModels.size()
                 + ", vertices " + vertexCount
                 + " +" + staticGeometry.totalVertices() + " static"
-                + " (rebuilds " + staticGeometry.rebuildCount() + ")";
+                + " (rebuilds " + staticGeometry.rebuildCount() + ")"
+                + String.format(Locale.US, ", render %.1f fps worst %.1f ms",
+                        renderFps, renderWorstMs);
     }
 
     @Override
@@ -220,6 +231,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onDrawFrame(GL10 gl) {
+        long frameStart = System.nanoTime();
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         updateViewRotation();
         if (!runtime.isRomLoaded() || !runtime.copySnapshot(framePixels, sceneData)) {
@@ -230,6 +242,33 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
             }
         }
         drawVertices();
+        recordFrameTime(frameStart);
+    }
+
+    /**
+     * Averages over a one-second window and keeps the worst single frame in it.
+     * The worst frame is the interesting number: a mean of 60fps hides a stall
+     * that reads as a visible hitch.
+     */
+    private void recordFrameTime(long frameStart) {
+        long now = System.nanoTime();
+        long elapsed = now - frameStart;
+        if (elapsed > frameWorstNanos) {
+            frameWorstNanos = elapsed;
+        }
+        frameWindowCount++;
+        if (frameWindowStartNanos == 0L) {
+            frameWindowStartNanos = frameStart;
+            return;
+        }
+        long windowNanos = now - frameWindowStartNanos;
+        if (windowNanos >= 1_000_000_000L) {
+            renderFps = frameWindowCount * 1_000_000_000f / windowNanos;
+            renderWorstMs = frameWorstNanos / 1_000_000f;
+            frameWindowStartNanos = now;
+            frameWindowCount = 0;
+            frameWorstNanos = 0L;
+        }
     }
 
     private void updateViewRotation() {
@@ -593,32 +632,60 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         prevSpriteCount = spriteCursor;
     }
 
+    /**
+     * Per-pixel detail, emitted as horizontal runs rather than one quad per
+     * pixel.
+     *
+     * <p>A screen that is entirely pixel detail - any menu using
+     * {@code pixelDetailAll} - is 160x144 pixels, and a quad each meant 23,040
+     * quads and 138,240 vertices. Measured on a Pixel 8a that was 39 fps with a
+     * 54ms worst frame, against 59.6 fps for gameplay. Adjacent pixels of one
+     * colour at one height cover the same area as a single wider quad, and
+     * pixel art is mostly such runs.
+     */
     private void addDetailedTopSurfaces(int tileStart) {
+        float size = PIXEL_SAMPLE / 8f;
         for (int py = 0; py < NativeEmulator.FRAME_HEIGHT; py += PIXEL_SAMPLE) {
-            int tileY = py / 8;
-            for (int px = 0; px < NativeEmulator.FRAME_WIDTH; px += PIXEL_SAMPLE) {
-                int tileX = px / 8;
-                int index = tileStart + (tileY * TILE_W + tileX) * NativeEmulator.SCENE_TILE_INTS;
-                int tileId = sceneData[index] & 0xFF;
-                if (isHidden(tileId, tileX, tileY) || shouldDrawVoxelDetail(tileId, tileX, tileY)
-                        || shouldDrawPixelModel(tileId, tileX, tileY)
-                        || !shouldDrawPixelDetail(tileId, tileX, tileY)) {
+            int px = 0;
+            while (px < NativeEmulator.FRAME_WIDTH) {
+                float z = detailZAt(tileStart, px, py);
+                int color = Float.isNaN(z) ? 0 : framePixels[py * NativeEmulator.FRAME_WIDTH + px];
+                if (Float.isNaN(z) || alpha(color) == 0) {
+                    px += PIXEL_SAMPLE;
                     continue;
                 }
-                int color = framePixels[py * NativeEmulator.FRAME_WIDTH + px];
-                if (alpha(color) == 0) {
-                    continue;
+                // Extend while the neighbour would draw the same colour at the
+                // same height; a run may cross tiles when their heights agree.
+                int runEnd = px + PIXEL_SAMPLE;
+                while (runEnd < NativeEmulator.FRAME_WIDTH) {
+                    float nextZ = detailZAt(tileStart, runEnd, py);
+                    if (Float.isNaN(nextZ) || nextZ != z
+                            || framePixels[py * NativeEmulator.FRAME_WIDTH + runEnd] != color) {
+                        break;
+                    }
+                    runEnd += PIXEL_SAMPLE;
                 }
-                int attr = sceneData[index + 1];
-                float z = isFlatTile(tileId, tileX, tileY)
-                        ? flatHeightForTile(tileId, tileX, tileY) + 0.030f
-                        : heightForTile(tileX, tileY, tileId, attr, sceneData[index + 4]) + 0.030f;
-                float gx = px / 8f;
-                float gy = py / 8f;
-                float size = PIXEL_SAMPLE / 8f;
-                addTopSurface(gx, gy, size, size, z, color, 1.10f);
+                addTopSurface(px / 8f, py / 8f, (runEnd - px) / 8f, size, z, color, 1.10f);
+                px = runEnd;
             }
         }
+    }
+
+    /** Height for a detail pixel, or NaN when that pixel draws no detail. */
+    private float detailZAt(int tileStart, int px, int py) {
+        int tileX = px / 8;
+        int tileY = py / 8;
+        int index = tileStart + (tileY * TILE_W + tileX) * NativeEmulator.SCENE_TILE_INTS;
+        int tileId = sceneData[index] & 0xFF;
+        if (isHidden(tileId, tileX, tileY) || shouldDrawVoxelDetail(tileId, tileX, tileY)
+                || shouldDrawPixelModel(tileId, tileX, tileY)
+                || !shouldDrawPixelDetail(tileId, tileX, tileY)) {
+            return Float.NaN;
+        }
+        return isFlatTile(tileId, tileX, tileY)
+                ? flatHeightForTile(tileId, tileX, tileY) + 0.030f
+                : heightForTile(tileX, tileY, tileId, sceneData[index + 1],
+                        sceneData[index + 4]) + 0.030f;
     }
 
     private void addPixelModelDetails(int tileStart) {
