@@ -318,6 +318,53 @@ public class SceneProfileTest {
                 SceneProfile.forRom(null).connectedBlockStyle("anything"));
     }
 
+    /**
+     * Each decorative layer of a connected block can be switched off. The block
+     * itself - merged top face and side walls - has no off switch, because
+     * without it there is nothing to decorate.
+     */
+    @Test
+    public void everyPieceOfBlockTrimCanBeTurnedOff() throws Exception {
+        SceneProfile p = SceneProfile.fromJson("{\"name\":\"s\",\"connectedBlockStyles\":{"
+                + "\"plain\":{"
+                + "\"shadowColor\":\"#00000000\","
+                + "\"contactCenterColor\":\"#00000000\",\"contactEdgeColor\":\"#00000000\","
+                + "\"ambientGapColor\":\"#00000000\","
+                + "\"bevelThickness\":0,\"rimThickness\":0,"
+                + "\"cornerCutSize\":0,\"silhouetteWidth\":0,\"capSize\":0}}}");
+
+        SceneProfile.ConnectedBlockStyle plain = p.connectedBlockStyle("plain");
+        assertEquals(0, plain.shadowColor);
+        assertEquals(0, plain.contactCenterColor);
+        assertEquals(0, plain.contactEdgeColor);
+        assertEquals(0, plain.ambientGapColor);
+        assertEquals(0f, plain.bevelThickness, 1e-6f);
+        assertEquals(0f, plain.rimThickness, 1e-6f);
+        assertEquals(0f, plain.cornerCutSize, 1e-6f);
+        assertEquals(0f, plain.silhouetteWidth, 1e-6f);
+        assertEquals(0f, plain.capSize, 1e-6f);
+
+        // The switches survive a round trip, or re-saving a profile from the
+        // editor would quietly turn the trim back on.
+        SceneProfile.ConnectedBlockStyle again = roundTrip(p).connectedBlockStyle("plain");
+        assertEquals(0, again.shadowColor);
+        assertEquals(0f, again.rimThickness, 1e-6f);
+        assertEquals(0f, again.capSize, 1e-6f);
+        assertEquals(0f, again.silhouetteWidth, 1e-6f);
+    }
+
+    /** The default style draws every layer, which is what Tetris relies on. */
+    @Test
+    public void theDefaultStyleDrawsAllTrim() {
+        SceneProfile.ConnectedBlockStyle d = SceneProfile.ConnectedBlockStyle.DEFAULT;
+        assertTrue(d.shadowColor != 0);
+        assertTrue(d.contactCenterColor != 0 || d.contactEdgeColor != 0);
+        assertTrue(d.bevelThickness > 0f);
+        assertTrue(d.rimThickness > 0f);
+        assertTrue(d.silhouetteWidth > 0f);
+        assertTrue(d.capSize > 0f);
+    }
+
     @Test
     public void connectedBlockStylesSurviveRoundTrip() throws Exception {
         SceneProfile source = SceneProfile.fromJson("{\"name\":\"s\",\"connectedBlockStyles\":{"

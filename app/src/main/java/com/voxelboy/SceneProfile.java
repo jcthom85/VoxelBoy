@@ -800,6 +800,26 @@ final class SceneProfile {
      * used to be four hardcoded value sets selected by comparing Tetris model
      * names inside VoxelBoyRenderer; now any profile can declare a style per
      * model name. Defaults are the values unnamed models always got.
+     *
+     * <p>The block itself is the merged top face and its side walls, and is
+     * always drawn. Everything else is trim, and each piece of trim is optional:
+     * a zero size or a fully transparent colour skips that layer entirely.
+     *
+     * <ul>
+     *   <li>{@code shadowColor} 0 - no cast shadow
+     *   <li>{@code contactCenterColor} and {@code contactEdgeColor} both 0 - no
+     *       contact occlusion under the block
+     *   <li>{@code ambientGapColor} 0 - no ambient wash
+     *   <li>{@code bevelThickness} 0 - no chamfer between top face and walls
+     *   <li>{@code rimThickness} 0 - no rim inside the top face
+     *   <li>{@code cornerCutSize} 0 - no inner corner shadows
+     *   <li>{@code silhouetteWidth} 0 - no edge highlight
+     *   <li>{@code capSize} 0 - no corner caps
+     * </ul>
+     *
+     * <p>The trim is drawn above the top face, so a game whose blocks carry
+     * their own artwork - Dr. Mario's viruses have faces - needs to switch it
+     * off rather than have it painted over.
      */
     static final class ConnectedBlockStyle {
         static final ConnectedBlockStyle DEFAULT = new ConnectedBlockStyle();

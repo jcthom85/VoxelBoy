@@ -1168,6 +1168,11 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
         // the renderer no longer knows any model names itself.
         SceneProfile.ConnectedBlockStyle style = sceneProfile.connectedBlockStyle(modelName);
         int color = materialColor("beveledBlock", sourceColor == 0 ? style.baseColor : sourceColor);
+        // Every decorative layer is optional, so a profile can ask for a plain
+        // block. The top face and its side walls are the block itself and are
+        // always drawn; everything else is trim, and the trim sits above the top
+        // face - which means a game whose blocks carry their own artwork had no
+        // way to stop the trim painting over it.
         addConnectedBlockShadow(component, style);
         addConnectedContactOcclusion(component, style);
         addConnectedBlockAmbientGap(component, style);
@@ -1179,6 +1184,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedBlockShadow(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.shadowColor == 0) {
+            return;
+        }
         int minX = TILE_W;
         int minY = TILE_H;
         int maxX = -1;
@@ -1208,6 +1216,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedContactOcclusion(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.contactCenterColor == 0 && style.contactEdgeColor == 0) {
+            return;
+        }
         float raw = sceneProfile.flatHeight - style.contactDrop;
         float z = style.clampContactToBase ? Math.max(raw, style.zBase + 0.003f) : raw;
         int centerColor = style.contactCenterColor;
@@ -1391,6 +1402,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedShapeRim(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.rimThickness <= 0f) {
+            return;
+        }
         float inset = style.rimInset;
         float thickness = style.rimThickness;
         float z = style.zTop + style.rimLift;
@@ -1495,6 +1509,10 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedSilhouetteHighlights(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.silhouetteWidth <= 0f) {
+            addConnectedCornerCaps(component, style);
+            return;
+        }
         float inset = style.silhouetteInset;
         float width = style.silhouetteWidth;
         float z = style.zTop + 0.009f;
@@ -1536,6 +1554,9 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
     }
 
     private void addConnectedCornerCaps(boolean[][] component, SceneProfile.ConnectedBlockStyle style) {
+        if (style.capSize <= 0f) {
+            return;
+        }
         float size = style.capSize;
         float z = style.zTop + 0.010f;
         int light = materialColor("highlight", style.capLightColor);
@@ -1584,7 +1605,7 @@ final class VoxelBoyRenderer implements GLSurfaceView.Renderer {
 
     private void addConnectedBevelRun(int x, int y, int length, float zTop,
                                       SceneProfile.ConnectedBlockStyle style, String side) {
-        if (length <= 0) {
+        if (length <= 0 || style.bevelThickness <= 0f) {
             return;
         }
         float thickness = style.bevelThickness;
