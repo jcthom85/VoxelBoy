@@ -17,7 +17,7 @@ $captureRoot = Join-Path $repo "captures\regression"
 $remoteRoot = "/sdcard/Android/data/com.voxelboy/files"
 $remoteRomDir = "$remoteRoot/roms"
 $remoteStateDir = "$remoteRoot/states"
-$remoteState = "$remoteRoot/states/Tetris_W_V1.1_.state"
+$remoteState = "$remoteRoot/states/Tetris.state"
 $remoteCaptureDir = "$remoteRoot/captures"
 
 function Get-AdbPath {
@@ -45,11 +45,26 @@ function Save-Screenshot {
 
 function Pull-LatestCapture {
     param([string]$Name)
-    $latest = (& $adb -s $Device shell "ls -t $remoteCaptureDir/*.json 2>/dev/null | grep -v -- '-profile.json' | head -n 1").Trim()
+    $captureOutput = & $adb -s $Device shell `
+        "ls -t $remoteCaptureDir/*.json 2>/dev/null | grep -v -- '-profile.json' | head -n 1"
+    $latest = if ($null -eq $captureOutput) { "" } else { $captureOutput.ToString().Trim() }
     if (-not $latest) { throw "No scene capture was produced for $Name" }
     & $adb -s $Device pull $latest (Join-Path $captureRoot "$Prefix-$Name.json") | Out-Null
     $png = $latest -replace '\.json$', '.png'
     & $adb -s $Device pull $png (Join-Path $captureRoot "$Prefix-$Name-raw.png") | Out-Null
+}
+
+function Set-TetrisRom {
+    param([System.IO.FileInfo]$Rom)
+    $temporary = "/data/local/tmp/Tetris.gb"
+    & $adb -s $Device push $Rom.FullName $temporary | Out-Null
+    & $adb -s $Device shell run-as com.voxelboy mkdir -p files/roms | Out-Null
+    & $adb -s $Device shell "run-as com.voxelboy sh -c 'rm -f files/roms/*'" | Out-Null
+    & $adb -s $Device shell "run-as com.voxelboy sh -c 'cat $temporary > files/roms/Tetris.gb'" | Out-Null
+    & $adb -s $Device shell rm -f $temporary | Out-Null
+    # Remove stale external ROMs that would otherwise win the app's preferred
+    # Tetris match and make the loaded state target the wrong file.
+    & $adb -s $Device shell "rm -f $remoteRomDir/* 2>/dev/null" | Out-Null
 }
 
 Push-Location $repo
@@ -65,12 +80,12 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $captureRoot | Out-Null
-    & $adb -s $Device shell mkdir -p $remoteRomDir $remoteStateDir $remoteCaptureDir
+    & $adb -s $Device shell mkdir -p $remoteStateDir $remoteCaptureDir
     $rom = Get-ChildItem (Join-Path $repo "roms") -Recurse -File |
         Where-Object { $_.Name -like "Tetris*" -and $_.Extension -in ".gb", ".gbc" } |
         Select-Object -First 1
     if (-not $rom) { throw "No Tetris ROM found under $repo\roms" }
-    & $adb -s $Device push $rom.FullName "$remoteRomDir/" | Out-Null
+    Set-TetrisRom $rom
 
     $stateFiles = Get-ChildItem $stateRoot -Filter *.state -File
     if ($States.Count -gt 0) {

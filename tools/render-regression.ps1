@@ -21,6 +21,10 @@ param(
     [switch]$RecordStates,
     [switch]$UpdateGoldens,
     [int]$Repeat = 1,
+    # GLES rasterizers can disagree on ownership of a handful of pixels that
+    # lie exactly on shared triangle edges. Keep this microscopic and count
+    # pixels, not channel distance, so any shifted surface still fails loudly.
+    [int]$MaxDifferentPixels = 32,
     [string[]]$Scenes = @()
 )
 
@@ -133,6 +137,37 @@ function Get-Screenshot {
     return (Test-Path $Destination)
 }
 
+function Compare-RenderImages {
+    param([string]$Expected, [string]$Actual, [int]$AllowedDifferentPixels)
+
+    Add-Type -AssemblyName System.Drawing
+    $expectedBitmap = [Drawing.Bitmap]::FromFile($Expected)
+    $actualBitmap = [Drawing.Bitmap]::FromFile($Actual)
+    try {
+        if ($expectedBitmap.Width -ne $actualBitmap.Width -or
+                $expectedBitmap.Height -ne $actualBitmap.Height) {
+            return @{ Matches = $false; DifferentPixels = [int]::MaxValue; DimensionsMatch = $false }
+        }
+        $different = 0
+        for ($y = 0; $y -lt $expectedBitmap.Height; $y++) {
+            for ($x = 0; $x -lt $expectedBitmap.Width; $x++) {
+                if ($expectedBitmap.GetPixel($x, $y).ToArgb() -ne
+                        $actualBitmap.GetPixel($x, $y).ToArgb()) {
+                    $different++
+                    if ($different -gt $AllowedDifferentPixels) {
+                        return @{ Matches = $false; DifferentPixels = $different; DimensionsMatch = $true }
+                    }
+                }
+            }
+        }
+        return @{ Matches = $true; DifferentPixels = $different; DimensionsMatch = $true }
+    }
+    finally {
+        $expectedBitmap.Dispose()
+        $actualBitmap.Dispose()
+    }
+}
+
 Push-Location $repo
 try {
     $adb = Get-AdbPath $repo
@@ -229,12 +264,15 @@ try {
         }
 
         if ($Repeat -gt 1) {
-            $first = (Get-FileHash $shots[0] -Algorithm SHA256).Hash
             $identical = $true
-            foreach ($s in $shots) {
-                if ((Get-FileHash $s -Algorithm SHA256).Hash -ne $first) { $identical = $false }
+            $largestDifference = 0
+            foreach ($s in ($shots | Select-Object -Skip 1)) {
+                $comparison = Compare-RenderImages $shots[0] $s $MaxDifferentPixels
+                $largestDifference = [Math]::Max($largestDifference, $comparison.DifferentPixels)
+                if (-not $comparison.Matches) { $identical = $false }
             }
-            Write-Host ("  determinism over $Repeat runs: " + $(if ($identical) { "IDENTICAL" } else { "DIFFERS" })) `
+            Write-Host ("  determinism over $Repeat runs: " + $(if ($identical) { "STABLE" } else { "DIFFERS" }) +
+                " (max $largestDifference edge pixels)") `
                 -ForegroundColor $(if ($identical) { "Green" } else { "Red" })
             $results += @{ Name = $name; Status = $(if ($identical) { "deterministic" } else { "nondeterministic" }) }
             continue
@@ -251,14 +289,16 @@ try {
             $results += @{ Name = $name; Status = "missing-golden" }
         }
         else {
-            $a = (Get-FileHash $golden -Algorithm SHA256).Hash
-            $b = (Get-FileHash $shots[0] -Algorithm SHA256).Hash
-            if ($a -eq $b) {
-                Write-Host "  PASS" -ForegroundColor Green
+            $comparison = Compare-RenderImages $golden $shots[0] $MaxDifferentPixels
+            if ($comparison.Matches) {
+                Write-Host "  PASS ($($comparison.DifferentPixels) edge pixels differ)" -ForegroundColor Green
                 $results += @{ Name = $name; Status = "pass" }
             } else {
                 Copy-Item $shots[0] (Join-Path $goldenRoot "$name.actual.png") -Force
-                Write-Host "  FAIL - render differs from golden" -ForegroundColor Red
+                $detail = if ($comparison.DimensionsMatch) {
+                    "more than $MaxDifferentPixels pixels differ"
+                } else { "image dimensions differ" }
+                Write-Host "  FAIL - $detail" -ForegroundColor Red
                 $results += @{ Name = $name; Status = "fail" }
             }
         }

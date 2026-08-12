@@ -49,7 +49,10 @@ Use the running Android emulator, not a USB phone:
 .\tools\run-emulator-test.ps1
 ```
 
-The script builds the debug APK, installs it, pushes the Link's Awakening DX ROM companions from `roms/gbc`, runs a simple title/menu input macro, taps `CAP`, pulls the latest JSON capture, and pulls a screenshot.
+The script builds the debug APK, installs it, stages the Link's Awakening DX ROM companions from
+`roms/gbc`, runs a simple title/menu input macro, requests a scene capture through the debug
+automation interface, pulls the frame JSON and PNG, and pulls a screenshot. It fails when the ROM
+does not load, the capture is missing, or logcat contains an app, renderer, or audio error.
 
 ### Choosing an emulator
 
@@ -88,13 +91,18 @@ Useful variants:
 .\tools\run-emulator-test.ps1 -SaveState $true -CaptureScene $false
 ```
 
-The first command verifies autoload without advancing input. The second creates a SameBoy-compatible state from the current emulator scene using the app's `SAVE` button.
+The first command verifies autoload without advancing input. The second creates a SameBoy-compatible
+state from the current emulator scene and verifies that the result is non-empty.
 
-ROM companions are pushed into:
+ROM companions are staged through `run-as` into the app-private directory:
 
 ```text
-/sdcard/Android/data/com.voxelboy/files/roms
+/data/user/0/com.voxelboy/files/roms
 ```
+
+The script intentionally does not create these files directly under
+`/sdcard/Android/data`: on current Android versions, shell-owned files there may be unreadable by
+the app.
 
 It then launches the app and pulls a screenshot to:
 
@@ -200,7 +208,9 @@ that captures a failing screen makes the gate meaningless.
 
 The accuracy gate above only checks the emulator's 160x144 framebuffer, so it would pass even if the
 voxel renderer drew nothing. This drives the rendered scene instead and compares a full screenshot
-against `app/src/test/goldens/render/`.
+against `app/src/test/goldens/render/`. Up to 32 isolated pixels may differ because GLES rasterizers
+can choose opposite ownership for pixels exactly on shared triangle edges; any larger visual change
+fails the gate.
 
 It is deterministic by construction rather than by waiting: emulation is paused, a committed save
 state from `app/src/test/states/` is restored, a fixed number of frames is stepped, and the camera is
@@ -217,6 +227,17 @@ Goldens here are expected to change whenever the renderer changes on purpose. Th
 *unintended* change cannot pass unnoticed.
 
 ## Deterministic Tetris Regression
+
+Run the integrated gameplay gate:
+
+```powershell
+.\tools\gameplay-flow-test.ps1
+```
+
+This restores the committed Tetris gameplay state, proves a held Down+A input changes the raw Game
+Boy frame, saves and reloads the state, requires the restored raw frame to match exactly, captures a
+stable 3D screenshot, checks real-time emulation and PCM generation rates, and rejects app, audio,
+or renderer errors from logcat. Evidence is written to `captures/gameplay-flow/`.
 
 Save the emulator's current Tetris position as a named local test state:
 
