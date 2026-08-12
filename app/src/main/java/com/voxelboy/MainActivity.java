@@ -250,7 +250,14 @@ public final class MainActivity extends Activity {
         addToolbarButton("HIDE", v -> setDevMode(false));
 
         ControlsView controls = new ControlsView(this);
-        controls.setListener(mask -> runtime.setButtons(mask));
+        controls.setListener(mask -> {
+            runtime.setButtons(mask);
+            // Test tooling injects real touchscreen events and reads this back
+            // from logcat. Keep the evidence surface out of release builds.
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "Touch buttons mask=" + mask);
+            }
+        });
         root.addView(controls, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(260)));
 

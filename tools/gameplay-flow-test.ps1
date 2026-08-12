@@ -83,6 +83,54 @@ function Assert-GameplayCapture {
     if (-not $scene.sceneProfile.authored) { throw "Tetris gameplay did not use an authored profile." }
 }
 
+function Assert-TouchMask {
+    param([string]$Name, [int]$X, [int]$Y, [int]$ExpectedMask)
+    & $adb -s $Device shell logcat -c
+    & $adb -s $Device shell input tap $X $Y | Out-Null
+    Start-Sleep -Milliseconds 250
+    $touchLog = (& $adb -s $Device shell logcat -d -s VoxelBoyActivity:I '*:S') -join "`n"
+    if ($touchLog -notmatch "Touch buttons mask=$ExpectedMask(?:\D|$)") {
+        throw "Touch target '$Name' did not emit button mask $ExpectedMask at ($X,$Y)."
+    }
+}
+
+function Assert-TouchControls {
+    # Read the actual ControlsView bounds from Android, then reproduce its
+    # relative layout. This exercises MotionEvent hit testing across densities.
+    & $adb -s $Device shell uiautomator dump /sdcard/voxelboy-window.xml | Out-Null
+    $xml = (& $adb -s $Device shell cat /sdcard/voxelboy-window.xml) -join ""
+    $viewMatches = [regex]::Matches($xml,
+        'class="android\.view\.View"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+    if ($viewMatches.Count -eq 0) { throw "ControlsView bounds were not exposed by uiautomator." }
+    $bounds = $viewMatches[$viewMatches.Count - 1].Groups
+    $left = [double]$bounds[1].Value
+    $top = [double]$bounds[2].Value
+    $width = [double]$bounds[3].Value - $left
+    $height = [double]$bounds[4].Value - $top
+    if ($width -le 0 -or $height -le 0) { throw "ControlsView has invalid bounds." }
+
+    $pad = [Math]::Min($width, $height) * 0.08
+    $dpadSize = [Math]::Min($width * 0.38, $height * 0.58)
+    $dpadCx = $left + $pad + $dpadSize / 2
+    $dpadCy = $top + $height * 0.15 + $dpadSize / 2
+    $directionOffset = $dpadSize * 0.35
+    $buttonSize = [Math]::Min($width * 0.17, $height * 0.30)
+    $aX = $left + $width - $pad - $buttonSize / 2
+    $aY = $top + $height * 0.18 + $buttonSize / 2
+    $bX = $left + $width - $pad - $buttonSize * 1.75
+    $bY = $top + $height * 0.32 + $buttonSize / 2
+    $pillY = $top + $height * (0.76 + 0.13 / 2)
+
+    Assert-TouchMask "Right" ([int]($dpadCx + $directionOffset)) ([int]$dpadCy) 1
+    Assert-TouchMask "Left" ([int]($dpadCx - $directionOffset)) ([int]$dpadCy) 2
+    Assert-TouchMask "Up" ([int]$dpadCx) ([int]($dpadCy - $directionOffset)) 4
+    Assert-TouchMask "Down" ([int]$dpadCx) ([int]($dpadCy + $directionOffset)) 8
+    Assert-TouchMask "A" ([int]$aX) ([int]$aY) 16
+    Assert-TouchMask "B" ([int]$bX) ([int]$bY) 32
+    Assert-TouchMask "Select" ([int]($left + $width * (0.25 + 0.23 / 2))) ([int]$pillY) 64
+    Assert-TouchMask "Start" ([int]($left + $width * (0.53 + 0.23 / 2))) ([int]$pillY) 128
+}
+
 Push-Location $repo
 try {
     $adb = Get-AdbPath
@@ -110,6 +158,7 @@ try {
     & $adb -s $Device shell am force-stop $pkg
     Send-Command @("--ez", "voxelboy.pauseEmulation", "true")
     Start-Sleep -Seconds 3
+    Assert-TouchControls
 
     # MainActivity creates this app-owned external directory during launch.
     & $adb -s $Device shell mkdir -p $remoteStateDir | Out-Null
@@ -203,6 +252,7 @@ try {
             baselineSha256 = $baselineHash
             afterInputSha256 = $mutatedHash
             changed = ($baselineHash -ne $mutatedHash)
+            touchMasksVerified = @(1, 2, 4, 8, 16, 32, 64, 128)
         }
         saveLoad = [ordered]@{
             stateBytes = [long]$savedSize.ToString().Trim()
